@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-display: "Arial Black", sans-serif;
+  
+  --color-brand-bg: #FFFFFF;
+  --color-brand-ink: #000000;
+  --color-brand-accent: #CCFF00;
+  --color-brand-muted: #F5F5F5;
+  --color-brand-gray: #666666;
+}
+
+@layer base {
+  body {
+    @apply bg-brand-bg text-brand-ink font-sans antialiased;
+  }
+  
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-display uppercase tracking-tight;
+  }
+}
+
+.editorial-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+@media (min-width: 768px) {
+  .editorial-grid {
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 24px;
+  }
+}
+
+.btn-editorial {
+  @apply px-7 py-3.5 font-bold uppercase text-[12px] transition-transform active:scale-95 border-none cursor-pointer;
+}
+
+.btn-editorial-primary {
+  @apply bg-brand-accent text-brand-ink;
+}
+
+.btn-editorial-outline {
+  @apply bg-transparent border border-white text-white;
+}
+
+/* Hide scrollbar for Chrome, Safari and Opera */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Hide scrollbar for IE, Edge and Firefox */
+.no-scrollbar {
+  -ms-overflow-style: none;  /* IE and Edge */
+  scrollbar-width: none;  /* Firefox */
+}

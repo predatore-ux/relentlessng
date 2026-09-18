@@ -1,0 +1,165 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // SECURITY PRINCIPLE: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.email == "predatoreepaphras@gmail.com" ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+      );
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && request.auth.token.email == "predatoreepaphras@gmail.com";
+    }
+
+    function isValidId(id) {
+       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() > 0 && email.size() <= 256;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'price', 'description', 'images', 'sizes', 'stockStatus', 'category', 'sku', 'createdAt']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.price is number && data.price > 0 &&
+             data.description is string && data.description.size() > 0 && data.description.size() <= 2000 &&
+             data.images is list && data.images.size() > 0 && data.images.size() <= 10 &&
+             data.sizes is list && data.sizes.size() > 0 && data.sizes.size() <= 10 &&
+             (!('colors' in data) || (data.colors is list && data.colors.size() <= 20)) &&
+             data.stockStatus in ['In Stock', 'Out of Stock'] &&
+             data.category is string && data.category.size() > 0 && data.category.size() <= 50 &&
+             data.sku is string && data.sku.size() > 0 &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['whatsappNumber']) &&
+             data.whatsappNumber is string && data.whatsappNumber.size() >= 10 &&
+             (!('messageTemplate' in data) || (data.messageTemplate is string && data.messageTemplate.size() <= 1000));
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role']) &&
+             data.uid == request.auth.uid &&
+             data.email == request.auth.token.email &&
+             data.role in ['admin', 'user'] &&
+             (!('cart' in data) || data.cart is list && data.cart.size() <= 50);
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['productId', 'userId', 'userName', 'rating', 'comment', 'createdAt']) &&
+             data.productId is string &&
+             data.userId == request.auth.uid &&
+             data.userName is string && data.userName.size() <= 100 &&
+             data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() <= 1000 &&
+             data.createdAt == request.time;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['userId', 'items', 'total', 'status', 'createdAt']) &&
+             data.userId == request.auth.uid &&
+             data.items is list && data.items.size() > 0 && data.items.size() <= 50 &&
+             data.total is number && data.total > 0 &&
+             data.status in ['pending', 'completed', 'cancelled', 'canceled'] &&
+             data.createdAt == request.time;
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['imageUrl', 'createdAt']) &&
+             data.imageUrl is string && data.imageUrl.size() <= 500000 &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 50)) &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(request.resource.data);
+      allow update: if isAdmin() && isValidProduct(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /settings/global {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidSettings(request.resource.data);
+    }
+
+    match /users/{userId} {
+      // User A CANNOT read User B's data
+      allow read: if isOwner(userId) || isSuperAdmin();
+      
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                    (
+                      (isSuperAdmin() && request.resource.data.role == 'admin') ||
+                      (request.resource.data.get('role', 'user') == 'user')
+                    ) && isValidUser(request.resource.data);
+      
+      allow update: if isOwner(userId) && (
+                      // Users can ONLY update their cart
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cart']) ||
+                      (
+                        // Or non-sensitive profile info if they match existing
+                        request.resource.data.role == resource.data.role &&
+                        request.resource.data.email == resource.data.email &&
+                        request.resource.data.uid == resource.data.uid
+                      )
+                    ) && isValidUser(request.resource.data) || isSuperAdmin();
+      
+      allow delete: if isSuperAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && isValidId(reviewId) && isValidReview(request.resource.data);
+      allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    match /orders/{orderId} {
+      // User A CANNOT see User B's orders
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      
+      // User A CANNOT place an order as User B
+      allow create: if isAuthenticated() && isValidId(orderId) && isValidOrder(request.resource.data);
+      
+      // Admin can update order status
+      allow update: if isAdmin() &&
+                    request.resource.data.status in ['pending', 'completed', 'cancelled', 'canceled'];
+      allow delete: if isAdmin();
+    }
+
+    match /gallery/{itemId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidId(itemId) && isValidGalleryItem(request.resource.data);
+      allow update: if isAdmin() && isValidGalleryItem(request.resource.data);
+      allow delete: if isAdmin();
+    }
+  }
+}

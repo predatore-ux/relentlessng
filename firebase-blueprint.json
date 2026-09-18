@@ -1,0 +1,122 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "A fitness apparel product",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Product name" },
+        "price": { "type": "number", "description": "Price in Naira" },
+        "description": { "type": "string", "description": "Product description" },
+        "images": { "type": "array", "items": { "type": "string" }, "description": "Array of image URLs" },
+        "sizes": { "type": "array", "items": { "type": "string" }, "description": "Available sizes (S, M, L, XL)" },
+        "colors": { "type": "array", "items": { "type": "string" }, "description": "Available color options (e.g. Black, White, Heather Gray)" },
+        "stockStatus": { "type": "string", "enum": ["In Stock", "Out of Stock"], "description": "Current stock status" },
+        "category": { "type": "string", "description": "Product category" },
+        "sku": { "type": "string", "description": "Unique SKU" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+      },
+      "required": ["name", "price", "description", "images", "sizes", "stockStatus", "category", "sku", "createdAt"]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "Global application settings",
+      "type": "object",
+      "properties": {
+        "whatsappNumber": { "type": "string", "description": "WhatsApp contact number" },
+        "messageTemplate": { "type": "string", "description": "Default WhatsApp message template" }
+      },
+      "required": ["whatsappNumber"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Application user profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "format": "email", "description": "User email" },
+        "role": { "type": "string", "enum": ["admin", "user"], "description": "User role" },
+        "cart": { 
+          "type": "array", 
+          "items": { 
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "price": { "type": "number" },
+              "image": { "type": "string" },
+              "size": { "type": "string" },
+              "quantity": { "type": "number" }
+            }
+          },
+          "description": "Persistent shopping cart"
+        }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Product review and rating",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "rating": { "type": "number", "minimum": 1, "maximum": 5 },
+        "comment": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "userId", "userName", "rating", "comment", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "A customer order placed via WhatsApp",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "completed", "cancelled", "canceled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "items", "total", "status", "createdAt"]
+    },
+    "GalleryItem": {
+      "title": "GalleryItem",
+      "description": "An image for the community gallery",
+      "type": "object",
+      "properties": {
+        "imageUrl": { "type": "string", "description": "URL of the image" },
+        "username": { "type": "string", "description": "Instagram username of the athlete" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When it was uploaded" }
+      },
+      "required": ["imageUrl", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": "Product",
+      "description": "Collection of products"
+    },
+    "/settings/global": {
+      "schema": "Settings",
+      "description": "Global configuration document"
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profiles"
+    },
+    "/reviews/{reviewId}": {
+      "schema": "Review",
+      "description": "Product reviews"
+    },
+    "/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Customer order history"
+    },
+    "/gallery/{itemId}": {
+      "schema": "GalleryItem",
+      "description": "Community gallery images"
+    }
+  }
+}
