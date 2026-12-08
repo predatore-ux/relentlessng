@@ -18,28 +18,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      if (!active) return;
       setUser(currentUser);
-      
+
       if (currentUser) {
         try {
-          const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
-          if (userDoc.exists()) {
-            setUserRole(userDoc.data().role || 'user');
+          const tokenResult = await currentUser.getIdTokenResult();
+          if (!active) return;
+
+          const hasAdminClaim =
+            tokenResult.claims.admin === true ||
+            tokenResult.claims.role === 'admin';
+
+          if (hasAdminClaim) {
+            setUserRole('admin');
           } else {
-            setUserRole('user');
+            const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
+            if (!active) return;
+
+            if (userDoc.exists() && userDoc.data().role === 'admin' && currentUser.emailVerified) {
+              setUserRole('admin');
+            } else {
+              setUserRole('user');
+            }
           }
         } catch (error) {
-          console.error('Error fetching user role inside AuthProvider:', error);
-          setUserRole('user');
+          console.error('Error verifying user role:', error);
+          if (active) setUserRole('user');
         }
       } else {
         setUserRole(null);
       }
-      setLoading(false);
+
+      if (active) setLoading(false);
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const logout = async () => {

@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { db, storage, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { Plus, Trash2, X, Instagram, Upload, Check, AlertCircle, Loader2, Link as LinkIcon, Sparkles, RefreshCw, ExternalLink } from 'lucide-react';
+import { db, storage, getFriendlyFirebaseError } from '../../lib/firebase';
+import { Plus, Trash2, X, Instagram, Upload, Check, AlertCircle, Loader2, Link as LinkIcon, Sparkles, ExternalLink } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { compressImageToBase64 } from '../../lib/utils';
 import { GalleryService } from '../../services/storeService';
@@ -12,6 +12,7 @@ import { Link } from 'react-router-dom';
 export default function AdminGallery() {
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   
   // Upload & Form State
@@ -37,8 +38,11 @@ export default function AdminGallery() {
     const unsubscribe = onSnapshot(q, (snapshot) => {
       setItems(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
       setLoading(false);
+      setLoadError('');
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'gallery');
+      console.error('Admin gallery listener error:', error);
+      setLoadError(getFriendlyFirebaseError(error, 'Failed to load gallery images.'));
+      setLoading(false);
     });
     return () => unsubscribe();
   }, []);
@@ -165,8 +169,7 @@ export default function AdminGallery() {
       resetForm();
     } catch (err) {
       console.error(err);
-      setSubmitError('Failed to add photo to gallery. Please check your admin permissions.');
-      handleFirestoreError(err, OperationType.CREATE, 'gallery');
+      setSubmitError(getFriendlyFirebaseError(err, 'Failed to add photo to gallery. Please check your admin permissions.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -178,7 +181,7 @@ export default function AdminGallery() {
         await deleteDoc(doc(db, 'gallery', id));
       } catch (err) {
         console.error(err);
-        handleFirestoreError(err, OperationType.DELETE, `gallery/${id}`);
+        setLoadError(getFriendlyFirebaseError(err, 'Failed to remove photo from gallery.'));
       }
     }
   };
@@ -186,11 +189,12 @@ export default function AdminGallery() {
   const handleSeedLookbook = async () => {
     if (window.confirm('Populate the gallery with authentic @relentless.ng workout and gym wear photos?')) {
       try {
+        setLoadError('');
         setIsSeeding(true);
         await GalleryService.seedRelentlessLookbook();
       } catch (err) {
         console.error('Failed to seed lookbook photos:', err);
-        alert('Failed to seed lookbook. Please check permissions.');
+        setLoadError(getFriendlyFirebaseError(err, 'Failed to seed lookbook. Please check permissions.'));
       } finally {
         setIsSeeding(false);
       }
@@ -200,11 +204,12 @@ export default function AdminGallery() {
   const handleClearGallery = async () => {
     if (window.confirm('Are you sure you want to remove ALL pictures from the community gallery?')) {
       try {
+        setLoadError('');
         setIsClearing(true);
         await GalleryService.clearAllGallery();
       } catch (err) {
         console.error('Failed to clear gallery:', err);
-        alert('Failed to clear gallery.');
+        setLoadError(getFriendlyFirebaseError(err, 'Failed to clear gallery.'));
       } finally {
         setIsClearing(false);
       }
@@ -267,6 +272,16 @@ export default function AdminGallery() {
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="mb-8 p-4 bg-red-50 border-2 border-red-600 text-red-700 text-xs font-bold flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button type="button" onClick={() => setLoadError('')} className="underline uppercase font-black">Dismiss</button>
+        </div>
+      )}
 
       {loading ? (
         <div className="p-12 text-center font-bold uppercase tracking-widest animate-pulse">Loading Gallery...</div>

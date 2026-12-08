@@ -1,22 +1,32 @@
-import { 
-  collection, 
-  query, 
-  orderBy, 
-  limit, 
-  onSnapshot, 
-  doc, 
-  getDoc, 
-  getDocs, 
-  where, 
+import {
+  collection,
+  query,
+  orderBy,
+  limit,
+  onSnapshot,
+  doc,
+  getDoc,
+  getDocs,
+  where,
   addDoc,
   updateDoc,
   deleteDoc,
   serverTimestamp,
-  Timestamp,
   getCountFromServer,
   writeBatch
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType, getFriendlyFirebaseError } from '../lib/firebase';
+
+export const PRODUCT_CATEGORIES = [
+  'Gym Wear',
+  'Compression',
+  'Accessories',
+  'Footwear',
+  'Men',
+  'Women',
+  'New Arrivals',
+  'Sale',
+] as const;
 
 export interface Product {
   id: string;
@@ -26,7 +36,9 @@ export interface Product {
   images: string[];
   sizes: string[];
   colors?: string[];
+  variantStock?: Record<string, number>;
   category: string;
+  categories?: string[];
   stockStatus: 'In Stock' | 'Out of Stock';
   sku: string;
   createdAt?: any;
@@ -36,44 +48,156 @@ export interface Product {
 export interface Review {
   id: string;
   productId: string;
+  productName?: string;
   userId: string;
   userName: string;
   rating: number;
   comment: string;
   createdAt: any;
+  updatedAt?: any;
 }
 
 export type OrderStatus = 'pending' | 'completed' | 'cancelled' | 'canceled';
+export type PaymentMethod = 'bank_transfer' | 'pay_on_delivery' | 'whatsapp';
+export type PaymentStatus = 'unpaid' | 'awaiting_verification' | 'verified' | 'failed';
+export type FulfillmentStatus = 'processing' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
+
+export interface ShippingAddress {
+  fullName: string;
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+  state: string;
+  notes?: string;
+}
 
 export interface Order {
   id: string;
   userId: string;
+  isGuest?: boolean;
   items: any[];
+  subtotal?: number;
+  shippingFee?: number;
   total: number;
   status: OrderStatus;
-  createdAt: any;
-  updatedAt?: any;
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  paymentReference?: string;
+  fulfillmentStatus?: FulfillmentStatus;
+  shippingMethod?: string;
+  shippingAddress?: ShippingAddress;
+  trackingNumber?: string;
+  courierName?: string;
+  estimatedDelivery?: string;
   customerName?: string;
   customerEmail?: string;
+  customerPhone?: string;
+  guestLookupCode?: string;
+  createdAt: any;
+  updatedAt?: any;
   notes?: string;
 }
 
+export function getProductCategories(product: { categories?: string[]; category?: string }): string[] {
+  const list = new Set<string>();
+  if (Array.isArray(product.categories)) {
+    product.categories.forEach(c => {
+      if (c && c.trim()) list.add(c.trim());
+    });
+  }
+  if (product.category && product.category.trim()) {
+    list.add(product.category.trim());
+  }
+  return Array.from(list);
+}
+
+export function normalizeCategorySlug(value: string): string {
+  return value.toLowerCase().trim().replace(/[\s_]+/g, '-');
+}
+
+export function getVariantKey(size: string, color?: string): string {
+  return color ? `${size}__${color}` : size;
+}
+
+export function getVariantStockCount(product: { variantStock?: Record<string, number> }, size?: string, color?: string): number | null {
+  if (!product.variantStock || typeof product.variantStock !== 'object') return null;
+  const entries = Object.keys(product.variantStock);
+  if (entries.length === 0) return null;
+
+  if (size && color) {
+    const exactKey = getVariantKey(size, color);
+    if (typeof product.variantStock[exactKey] === 'number') {
+      return product.variantStock[exactKey];
+    }
+  }
+  if (size && typeof product.variantStock[size] === 'number') {
+    return product.variantStock[size];
+  }
+  return null;
+}
+
+export function isVariantInStock(product: { stockStatus?: string; variantStock?: Record<string, number> }, size: string, color?: string): boolean {
+  if (product.stockStatus === 'Out of Stock') return false;
+  const count = getVariantStockCount(product, size, color);
+  if (count === null) return true;
+  return count > 0;
+}
+
+export function getTotalAvailableVariants(product: { variantStock?: Record<string, number> }): number | null {
+  if (!product.variantStock || Object.keys(product.variantStock).length === 0) return null;
+  return Object.values(product.variantStock).reduce((sum, n) => sum + (Number(n) || 0), 0);
+}
+
+const GUEST_ORDERS_KEY = 'relentless_guest_orders';
+
+export function saveGuestOrderRef(orderId: string, email?: string, phone?: string) {
+  try {
+    const existing = getGuestOrderRefs();
+    const filtered = existing.filter(r => r.orderId !== orderId);
+    filtered.unshift({ orderId, email: email || '', phone: phone || '', savedAt: Date.now() });
+    localStorage.setItem(GUEST_ORDERS_KEY, JSON.stringify(filtered.slice(0, 20)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getGuestOrderRefs(): { orderId: string; email: string; phone: string; savedAt: number }[] {
+  try {
+    const raw = localStorage.getItem(GUEST_ORDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export const ProductService = {
-  // Listen to product listings
-  subscribeToProducts(callback: (products: Product[]) => void, limitCount?: number) {
+  subscribeToProducts(
+    callback: (products: Product[]) => void,
+    limitCount?: number,
+    onError?: (message: string) => void
+  ) {
     let q = query(collection(db, 'products'), orderBy('createdAt', 'desc'));
     if (limitCount) {
       q = query(q, limit(limitCount));
     }
-    return onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Product));
-      callback(data);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'products');
-    });
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Product));
+        callback(data);
+      },
+      (error) => {
+        console.error('Products listener error:', error);
+        if (onError) {
+          onError(getFriendlyFirebaseError(error, 'Failed to load products.'));
+        }
+      }
+    );
   },
 
-  // Get a single product
   async getProduct(id: string): Promise<Product | null> {
     try {
       const docRef = doc(db, 'products', id);
@@ -88,23 +212,37 @@ export const ProductService = {
     }
   },
 
-  // Fetch products by category
   async getProductsByCategory(category: string): Promise<Product[]> {
     try {
       const q = query(
         collection(db, 'products'),
-        where('category', '==', category),
-        orderBy('createdAt', 'desc')
+        orderBy('createdAt', 'desc'),
+        limit(100)
       );
       const snap = await getDocs(q);
-      return snap.docs.map(d => ({ id: d.id, ...d.data() } as Product));
+      const all = snap.docs.map(d => ({ id: d.id, ...d.data() } as Product));
+      const targetSlug = normalizeCategorySlug(category);
+      if (targetSlug === 'all') return all;
+      return all.filter(p =>
+        getProductCategories(p).some(c => normalizeCategorySlug(c) === targetSlug)
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, `products?category=${category}`);
       return [];
     }
   },
 
-  // Create an inventory item
+  async getAllProducts(): Promise<Product[]> {
+    try {
+      const q = query(collection(db, 'products'), orderBy('createdAt', 'desc'), limit(100));
+      const snap = await getDocs(q);
+      return snap.docs.map(d => ({ id: d.id, ...d.data() } as Product));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'products');
+      return [];
+    }
+  },
+
   async createProduct(product: Omit<Product, 'id'>): Promise<string> {
     try {
       const docRef = await addDoc(collection(db, 'products'), {
@@ -119,7 +257,6 @@ export const ProductService = {
     }
   },
 
-  // Update product info
   async updateProduct(id: string, product: Partial<Product>): Promise<void> {
     try {
       await updateDoc(doc(db, 'products', id), {
@@ -132,7 +269,6 @@ export const ProductService = {
     }
   },
 
-  // Delete product
   async deleteProduct(id: string): Promise<void> {
     try {
       await deleteDoc(doc(db, 'products', id));
@@ -144,67 +280,156 @@ export const ProductService = {
 };
 
 export const ReviewService = {
-  // Subscribe to reviews for a single product
-  subscribeToProductReviews(productId: string, callback: (reviews: Review[]) => void) {
+  subscribeToProductReviews(
+    productId: string,
+    callback: (reviews: Review[]) => void,
+    onError?: (message: string) => void
+  ) {
     const q = query(
       collection(db, 'reviews'),
       where('productId', '==', productId),
-      orderBy('createdAt', 'desc')
+      orderBy('createdAt', 'desc'),
+      limit(50)
     );
-    return onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Review));
-      callback(data);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, `reviews?productId=${productId}`);
-    });
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Review));
+        callback(data);
+      },
+      (error) => {
+        console.error('Reviews listener error:', error);
+        if (onError) {
+          onError(getFriendlyFirebaseError(error, 'Could not load reviews.'));
+        }
+      }
+    );
   },
 
-  // Create a review
+  subscribeToUserReviews(
+    userId: string,
+    callback: (reviews: Review[]) => void,
+    onError?: (message: string) => void
+  ) {
+    const q = query(
+      collection(db, 'reviews'),
+      where('userId', '==', userId),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Review));
+        callback(data);
+      },
+      (error) => {
+        console.error('User reviews listener error:', error);
+        if (onError) {
+          onError(getFriendlyFirebaseError(error, 'Could not load your reviews.'));
+        }
+      }
+    );
+  },
+
   async addReview(review: Omit<Review, 'id' | 'createdAt'>): Promise<string> {
     try {
       const docRef = await addDoc(collection(db, 'reviews'), {
         ...review,
-        createdAt: Timestamp.now()
+        createdAt: serverTimestamp()
       });
       return docRef.id;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'reviews');
       throw err;
     }
+  },
+
+  async updateReview(reviewId: string, updates: { rating: number; comment: string }): Promise<void> {
+    try {
+      await updateDoc(doc(db, 'reviews', reviewId), {
+        rating: Math.max(1, Math.min(5, Math.round(updates.rating))),
+        comment: updates.comment.trim(),
+        updatedAt: serverTimestamp()
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `reviews/${reviewId}`);
+      throw err;
+    }
+  },
+
+  async deleteReview(reviewId: string): Promise<void> {
+    try {
+      await deleteDoc(doc(db, 'reviews', reviewId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `reviews/${reviewId}`);
+      throw err;
+    }
   }
 };
 
 export const OrderService = {
-  // Subscribe to user orders
-  subscribeToUserOrders(userId: string, callback: (orders: Order[]) => void) {
+  subscribeToUserOrders(
+    userId: string,
+    callback: (orders: Order[]) => void,
+    onError?: (message: string) => void
+  ) {
     const q = query(
       collection(db, 'orders'),
       where('userId', '==', userId),
-      orderBy('createdAt', 'desc')
+      orderBy('createdAt', 'desc'),
+      limit(50)
     );
-    return onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Order));
-      callback(data);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, `orders?userId=${userId}`);
-    });
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Order));
+        callback(data);
+      },
+      (error) => {
+        console.error('User orders listener error:', error);
+        if (onError) {
+          onError(getFriendlyFirebaseError(error, 'Unable to load your orders.'));
+        }
+      }
+    );
   },
 
-  // Subscribe to ALL orders (Admin view)
-  subscribeToAllOrders(callback: (orders: Order[]) => void) {
+  subscribeToAllOrders(
+    callback: (orders: Order[]) => void,
+    onError?: (message: string) => void
+  ) {
     const q = query(
       collection(db, 'orders'),
-      orderBy('createdAt', 'desc')
+      orderBy('createdAt', 'desc'),
+      limit(100)
     );
-    return onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Order));
-      callback(data);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'orders');
-    });
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Order));
+        callback(data);
+      },
+      (error) => {
+        console.error('All orders listener error:', error);
+        if (onError) {
+          onError(getFriendlyFirebaseError(error, 'Unable to load store orders.'));
+        }
+      }
+    );
   },
 
-  // Update order status (Admin)
+  async getOrderById(orderId: string): Promise<Order | null> {
+    try {
+      const snap = await getDoc(doc(db, 'orders', orderId.trim()));
+      if (!snap.exists()) return null;
+      return { id: snap.id, ...snap.data() } as Order;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `orders/${orderId}`);
+      return null;
+    }
+  },
+
   async updateOrderStatus(orderId: string, status: OrderStatus): Promise<void> {
     try {
       await updateDoc(doc(db, 'orders', orderId), {
@@ -217,7 +442,31 @@ export const OrderService = {
     }
   },
 
-  // Delete order (Admin)
+  async updateOrderAdmin(orderId: string, updates: Partial<Order>): Promise<void> {
+    try {
+      await updateDoc(doc(db, 'orders', orderId), {
+        ...updates,
+        updatedAt: serverTimestamp()
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
+      throw err;
+    }
+  },
+
+  async submitPaymentReference(orderId: string, paymentReference: string): Promise<void> {
+    try {
+      await updateDoc(doc(db, 'orders', orderId), {
+        paymentReference: paymentReference.trim(),
+        paymentStatus: 'awaiting_verification',
+        updatedAt: serverTimestamp()
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
+      throw err;
+    }
+  },
+
   async deleteOrder(orderId: string): Promise<void> {
     try {
       await deleteDoc(doc(db, 'orders', orderId));
@@ -227,11 +476,28 @@ export const OrderService = {
     }
   },
 
-  // Place a WhatsApp transaction order
   async placeOrder(order: Omit<Order, 'id' | 'createdAt'>): Promise<string> {
     try {
+      const cleanItems = (order.items || []).map((item: any) => {
+        const clean: any = {
+          id: String(item.id || ''),
+          name: String(item.name || ''),
+          price: Number(item.price) || 0,
+          image: String(item.image || ''),
+          size: String(item.size || ''),
+          quantity: Math.max(1, Math.min(20, Math.floor(Number(item.quantity) || 1)))
+        };
+        if (typeof item.color === 'string' && item.color.trim().length > 0) {
+          clean.color = item.color.trim();
+        }
+        return clean;
+      });
+
       const docRef = await addDoc(collection(db, 'orders'), {
         ...order,
+        items: cleanItems,
+        status: 'pending',
+        fulfillmentStatus: 'processing',
         createdAt: serverTimestamp()
       });
       return docRef.id;
@@ -276,20 +542,30 @@ export const DEFAULT_RELENTLESS_LOOKBOOK = [
 ];
 
 export const GalleryService = {
-  subscribeToGallery(callback: (items: any[]) => void, limitCount?: number) {
+  subscribeToGallery(
+    callback: (items: any[]) => void,
+    limitCount?: number,
+    onError?: (message: string) => void
+  ) {
     let q = query(collection(db, 'gallery'), orderBy('createdAt', 'desc'));
     if (limitCount) {
       q = query(q, limit(limitCount));
     }
-    return onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      callback(data);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'gallery');
-    });
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        callback(data);
+      },
+      (error) => {
+        console.error('Gallery listener error:', error);
+        if (onError) {
+          onError(getFriendlyFirebaseError(error, 'Failed to load lookbook gallery.'));
+        }
+      }
+    );
   },
 
-  // Seed official Relentless.ng Instagram Lookbook photos
   async seedRelentlessLookbook(): Promise<void> {
     try {
       const batch = writeBatch(db);
@@ -309,7 +585,6 @@ export const GalleryService = {
     }
   },
 
-  // Clear all items in the gallery collection
   async clearAllGallery(): Promise<void> {
     try {
       const snap = await getDocs(collection(db, 'gallery'));
@@ -327,7 +602,6 @@ export const GalleryService = {
 };
 
 export const AdminStatsService = {
-  // Optimization: use getCountFromServer instead of downloading entire collections
   async getMetrics() {
     try {
       const productsColl = collection(db, 'products');
@@ -342,13 +616,12 @@ export const AdminStatsService = {
         getCountFromServer(ordersColl)
       ]);
 
-      // Categories set requires product mapping. For high scalability,
-      // a central config mapping or lightweight query can be made,
-      // but for this standard project, let's fetch lightweight fields
-      // or simply fetch products from the server.
-      const queryLight = query(collection(db, 'products'), limit(100)); // limit search to keep cost low
+      const queryLight = query(collection(db, 'products'), limit(100));
       const productsLight = await getDocs(queryLight);
-      const categories = new Set(productsLight.docs.map(d => d.data().category));
+      const categories = new Set<string>();
+      productsLight.docs.forEach(d => {
+        getProductCategories(d.data() as Product).forEach(c => categories.add(c));
+      });
 
       return {
         products: productsSnap.data().count,

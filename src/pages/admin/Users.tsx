@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { collection, onSnapshot, doc, updateDoc, deleteDoc, query, orderBy } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { Users, Shield, User as UserIcon, Trash2, Edit2, X, Check, AlertCircle } from 'lucide-react';
+import { auth, db, getFriendlyFirebaseError } from '../../lib/firebase';
+import { Shield, User as UserIcon, Trash2, Edit2, X, Check, AlertCircle } from 'lucide-react';
 import { formatDate } from '../../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
 import AdminNav from '../../components/AdminNav';
@@ -18,19 +18,21 @@ export default function AdminUsers() {
     const unsubscribe = onSnapshot(q, (snapshot) => {
       setUsers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
       setLoading(false);
+      setError('');
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'users');
+      console.error('Admin users listener error:', err);
+      setError(getFriendlyFirebaseError(err, 'Failed to load user list.'));
+      setLoading(false);
     });
 
     return () => unsubscribe();
   }, []);
 
-  const SUPER_ADMIN_EMAIL = 'predatoreepaphras@gmail.com';
+  const isCurrentAdminAccount = (userId: string) => auth.currentUser?.uid === userId;
 
   const handleUpdateRole = async (userId: string, newRole: string) => {
-    const userToUpdate = users.find(u => u.id === userId);
-    if (userToUpdate?.email === SUPER_ADMIN_EMAIL) {
-      setError('Super Admin role cannot be modified.');
+    if (isCurrentAdminAccount(userId)) {
+      setError('You cannot modify your own admin role.');
       return;
     }
 
@@ -42,15 +44,14 @@ export default function AdminUsers() {
       setEditingUser(null);
       setIsModalOpen(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
-      setError('Failed to update user role');
+      console.error('Failed to update user role:', err);
+      setError(getFriendlyFirebaseError(err, 'Failed to update user role.'));
     }
   };
 
   const handleDeleteUser = async (userId: string) => {
-    const userToDelete = users.find(u => u.id === userId);
-    if (userToDelete?.email === SUPER_ADMIN_EMAIL) {
-      setError('Super Admin cannot be deleted.');
+    if (isCurrentAdminAccount(userId)) {
+      setError('You cannot delete your own active admin account.');
       return;
     }
 
@@ -59,8 +60,8 @@ export default function AdminUsers() {
     try {
       await deleteDoc(doc(db, 'users', userId));
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `users/${userId}`);
-      setError('Failed to delete user');
+      console.error('Failed to delete user:', err);
+      setError(getFriendlyFirebaseError(err, 'Failed to delete user.'));
     }
   };
 
@@ -134,22 +135,22 @@ export default function AdminUsers() {
                 <div className="flex gap-1 mt-1 justify-end">
                   <button 
                     onClick={() => {
-                      if (user.email === SUPER_ADMIN_EMAIL) {
-                        setError('Super Admin role cannot be modified.');
+                      if (isCurrentAdminAccount(user.id)) {
+                        setError('You cannot modify your own admin role.');
                         return;
                       }
                       setEditingUser(user);
                       setIsModalOpen(true);
                     }}
-                    className={`p-1.5 transition-colors ${user.email === SUPER_ADMIN_EMAIL ? 'opacity-20 cursor-not-allowed' : 'hover:bg-gray-100 text-gray-600'}`}
-                    disabled={user.email === SUPER_ADMIN_EMAIL}
+                    className={`p-1.5 transition-colors ${isCurrentAdminAccount(user.id) ? 'opacity-20 cursor-not-allowed' : 'hover:bg-gray-100 text-gray-600'}`}
+                    disabled={isCurrentAdminAccount(user.id)}
                   >
                     <Edit2 className="w-4 h-4" />
                   </button>
                   <button 
                     onClick={() => handleDeleteUser(user.id)}
-                    className={`p-1.5 transition-colors ${user.email === SUPER_ADMIN_EMAIL ? 'opacity-20 cursor-not-allowed' : 'hover:bg-red-100 text-red-600'}`}
-                    disabled={user.email === SUPER_ADMIN_EMAIL}
+                    className={`p-1.5 transition-colors ${isCurrentAdminAccount(user.id) ? 'opacity-20 cursor-not-allowed' : 'hover:bg-red-100 text-red-600'}`}
+                    disabled={isCurrentAdminAccount(user.id)}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -214,24 +215,24 @@ export default function AdminUsers() {
                       <div className="flex justify-end gap-2">
                         <button 
                           onClick={() => {
-                            if (user.email === SUPER_ADMIN_EMAIL) {
-                              setError('Super Admin role cannot be modified.');
+                            if (isCurrentAdminAccount(user.id)) {
+                              setError('You cannot modify your own admin role.');
                               return;
                             }
                             setEditingUser(user);
                             setIsModalOpen(true);
                           }}
-                          className={`p-2 transition-colors ${user.email === SUPER_ADMIN_EMAIL ? 'opacity-20 cursor-not-allowed' : 'hover:bg-gray-100 text-gray-600'}`}
-                          title={user.email === SUPER_ADMIN_EMAIL ? "Protected Account" : "Edit Role"}
-                          disabled={user.email === SUPER_ADMIN_EMAIL}
+                          className={`p-2 transition-colors ${isCurrentAdminAccount(user.id) ? 'opacity-20 cursor-not-allowed' : 'hover:bg-gray-100 text-gray-600'}`}
+                          title={isCurrentAdminAccount(user.id) ? "Current Session" : "Edit Role"}
+                          disabled={isCurrentAdminAccount(user.id)}
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
                         <button 
                           onClick={() => handleDeleteUser(user.id)}
-                          className={`p-2 transition-colors ${user.email === SUPER_ADMIN_EMAIL ? 'opacity-20 cursor-not-allowed' : 'hover:bg-red-50 text-red-600'}`}
-                          title={user.email === SUPER_ADMIN_EMAIL ? "Protected Account" : "Delete User"}
-                          disabled={user.email === SUPER_ADMIN_EMAIL}
+                          className={`p-2 transition-colors ${isCurrentAdminAccount(user.id) ? 'opacity-20 cursor-not-allowed' : 'hover:bg-red-50 text-red-600'}`}
+                          title={isCurrentAdminAccount(user.id) ? "Current Session" : "Delete User"}
+                          disabled={isCurrentAdminAccount(user.id)}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

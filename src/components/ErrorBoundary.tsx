@@ -1,4 +1,4 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import React, { ErrorInfo, ReactNode } from 'react';
 
 interface Props {
   children: ReactNode;
@@ -23,21 +23,13 @@ export default class ErrorBoundary extends (React.Component as any) {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('Uncaught error:', error, errorInfo);
+    console.error('Uncaught application error:', error.message, errorInfo.componentStack);
   }
 
   public render() {
     const { hasError, error } = this.state;
     if (hasError) {
-      let errorMessage = 'Something went wrong.';
-      try {
-        const parsedError = JSON.parse(error?.message || '');
-        if (parsedError.error) {
-          errorMessage = `Firestore Error: ${parsedError.error} (Op: ${parsedError.operationType})`;
-        }
-      } catch (e) {
-        // Not a JSON error
-      }
+      const errorMessage = error?.message || 'Something unexpected happened. Please refresh the page.';
 
       return (
         <div className="flex flex-col items-center justify-center min-h-screen bg-white p-4 text-center">

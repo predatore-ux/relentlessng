@@ -5,16 +5,19 @@
       "description": "A fitness apparel product",
       "type": "object",
       "properties": {
-        "name": { "type": "string", "description": "Product name" },
+        "name": { "type": "string", "description": "Product name", "maxLength": 100 },
         "price": { "type": "number", "description": "Price in Naira" },
-        "description": { "type": "string", "description": "Product description" },
+        "description": { "type": "string", "description": "Product description", "maxLength": 2000 },
         "images": { "type": "array", "items": { "type": "string" }, "description": "Array of image URLs" },
-        "sizes": { "type": "array", "items": { "type": "string" }, "description": "Available sizes (S, M, L, XL)" },
-        "colors": { "type": "array", "items": { "type": "string" }, "description": "Available color options (e.g. Black, White, Heather Gray)" },
-        "stockStatus": { "type": "string", "enum": ["In Stock", "Out of Stock"], "description": "Current stock status" },
-        "category": { "type": "string", "description": "Product category" },
+        "sizes": { "type": "array", "items": { "type": "string" }, "description": "Available sizes (S, M, L, XL, XXL)" },
+        "colors": { "type": "array", "items": { "type": "string" }, "description": "Available color options" },
+        "variantStock": { "type": "object", "description": "Optional per-variant stock counts keyed by size__color or size" },
+        "stockStatus": { "type": "string", "enum": ["In Stock", "Out of Stock"], "description": "Current overall stock status" },
+        "category": { "type": "string", "description": "Primary product category", "maxLength": 50 },
+        "categories": { "type": "array", "items": { "type": "string" }, "description": "All assigned product categories" },
         "sku": { "type": "string", "description": "Unique SKU" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp" }
       },
       "required": ["name", "price", "description", "images", "sizes", "stockStatus", "category", "sku", "createdAt"]
     },
@@ -24,7 +27,7 @@
       "type": "object",
       "properties": {
         "whatsappNumber": { "type": "string", "description": "WhatsApp contact number" },
-        "messageTemplate": { "type": "string", "description": "Default WhatsApp message template" }
+        "messageTemplate": { "type": "string", "description": "Default WhatsApp message template", "maxLength": 1000 }
       },
       "required": ["whatsappNumber"]
     },
@@ -35,10 +38,13 @@
       "properties": {
         "uid": { "type": "string", "description": "Firebase Auth UID" },
         "email": { "type": "string", "format": "email", "description": "User email" },
+        "displayName": { "type": "string", "description": "Customer display name", "maxLength": 100 },
+        "phone": { "type": "string", "description": "Customer phone number", "maxLength": 40 },
+        "defaultAddress": { "type": "object", "description": "Saved default shipping address" },
         "role": { "type": "string", "enum": ["admin", "user"], "description": "User role" },
-        "cart": { 
-          "type": "array", 
-          "items": { 
+        "cart": {
+          "type": "array",
+          "items": {
             "type": "object",
             "properties": {
               "id": { "type": "string" },
@@ -46,6 +52,7 @@
               "price": { "type": "number" },
               "image": { "type": "string" },
               "size": { "type": "string" },
+              "color": { "type": "string" },
               "quantity": { "type": "number" }
             }
           },
@@ -60,26 +67,45 @@
       "type": "object",
       "properties": {
         "productId": { "type": "string" },
+        "productName": { "type": "string", "maxLength": 120 },
         "userId": { "type": "string" },
-        "userName": { "type": "string" },
-        "rating": { "type": "number", "minimum": 1, "maximum": 5 },
-        "comment": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "userName": { "type": "string", "maxLength": 100 },
+        "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "comment": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["productId", "userId", "userName", "rating", "comment", "createdAt"]
     },
     "Order": {
       "title": "Order",
-      "description": "A customer order placed via WhatsApp",
+      "description": "A customer or guest order with checkout, payment verification, and shipment tracking",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
+        "isGuest": { "type": "boolean" },
         "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "shippingFee": { "type": "number" },
         "total": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "completed", "cancelled", "canceled"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "paymentMethod": { "type": "string", "enum": ["bank_transfer", "pay_on_delivery", "whatsapp"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "awaiting_verification", "verified", "failed"] },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "fulfillmentStatus": { "type": "string", "enum": ["processing", "packed", "shipped", "delivered", "cancelled"] },
+        "shippingMethod": { "type": "string", "maxLength": 100 },
+        "shippingAddress": { "type": "object" },
+        "trackingNumber": { "type": "string", "maxLength": 100 },
+        "courierName": { "type": "string", "maxLength": 100 },
+        "estimatedDelivery": { "type": "string", "maxLength": 100 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 256 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "guestLookupCode": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "items", "total", "status", "createdAt"]
+      "required": ["userId", "items", "subtotal", "shippingFee", "total", "status", "fulfillmentStatus", "shippingMethod", "shippingAddress", "createdAt"]
     },
     "GalleryItem": {
       "title": "GalleryItem",
@@ -87,7 +113,7 @@
       "type": "object",
       "properties": {
         "imageUrl": { "type": "string", "description": "URL of the image" },
-        "username": { "type": "string", "description": "Instagram username of the athlete" },
+        "username": { "type": "string", "description": "Instagram username of the athlete", "maxLength": 50 },
         "createdAt": { "type": "string", "format": "date-time", "description": "When it was uploaded" }
       },
       "required": ["imageUrl", "createdAt"]
@@ -112,7 +138,7 @@
     },
     "/orders/{orderId}": {
       "schema": "Order",
-      "description": "Customer order history"
+      "description": "Customer and guest orders"
     },
     "/gallery/{itemId}": {
       "schema": "GalleryItem",

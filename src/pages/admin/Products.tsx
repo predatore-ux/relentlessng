@@ -1,19 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { db, storage, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { Plus, Edit2, Trash2, X, Image as ImageIcon, Check, AlertCircle, Upload, Loader2, Star, Link as LinkIcon, Palette } from 'lucide-react';
+import { db, storage, getFriendlyFirebaseError } from '../../lib/firebase';
+import { Plus, Edit2, Trash2, X, Image as ImageIcon, Check, AlertCircle, Upload, Loader2, Star, Link as LinkIcon, Palette, Layers } from 'lucide-react';
 import { formatPrice, generateSKU, compressImageToBase64 } from '../../lib/utils';
 import { POPULAR_COLORS, getColorHex, isLightColor } from '../../lib/colors';
+import { PRODUCT_CATEGORIES, getProductCategories, getVariantKey, getTotalAvailableVariants } from '../../services/storeService';
 import { motion, AnimatePresence } from 'motion/react';
 import AdminNav from '../../components/AdminNav';
 
 export default function AdminProducts() {
   const [products, setProducts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<any>(null);
-  
+
   // Image Upload & Form State
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string>('');
@@ -24,6 +26,8 @@ export default function AdminProducts() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [customColorInput, setCustomColorInput] = useState('');
+  const [trackVariantStock, setTrackVariantStock] = useState(false);
+  const [bulkStockInput, setBulkStockInput] = useState('10');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -32,21 +36,29 @@ export default function AdminProducts() {
     name: '',
     price: '',
     description: '',
-    category: 'Gym Wear',
+    categories: ['Gym Wear'] as string[],
     stockStatus: 'In Stock',
     images: [] as string[],
     sizes: ['S', 'M', 'L', 'XL'],
-    colors: ['Black', 'Heather Gray', 'White'] as string[]
+    colors: ['Black', 'Heather Gray', 'White'] as string[],
+    variantStock: {} as Record<string, number>
   });
 
   useEffect(() => {
     const q = query(collection(db, 'products'), orderBy('createdAt', 'desc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setProducts(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
-      setLoading(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'products');
-    });
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        setProducts(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+        setLoading(false);
+        setLoadError('');
+      },
+      (error) => {
+        console.error('Admin products listener error:', error);
+        setLoadError(getFriendlyFirebaseError(error, 'Failed to load inventory.'));
+        setLoading(false);
+      }
+    );
     return () => unsubscribe();
   }, []);
 
@@ -55,12 +67,15 @@ export default function AdminProducts() {
       name: '',
       price: '',
       description: '',
-      category: 'Gym Wear',
+      categories: ['Gym Wear'],
       stockStatus: 'In Stock',
       images: [],
       sizes: ['S', 'M', 'L', 'XL'],
-      colors: ['Black', 'Heather Gray', 'White']
+      colors: ['Black', 'Heather Gray', 'White'],
+      variantStock: {}
     });
+    setTrackVariantStock(false);
+    setBulkStockInput('10');
     setEditingProduct(null);
     setUploadError(null);
     setSubmitError(null);
@@ -73,15 +88,19 @@ export default function AdminProducts() {
   const handleOpenModal = (product: any = null) => {
     if (product) {
       setEditingProduct(product);
+      const cats = getProductCategories(product);
+      const hasVarStock = product.variantStock && Object.keys(product.variantStock).length > 0;
+      setTrackVariantStock(Boolean(hasVarStock));
       setFormData({
         name: product.name,
         price: product.price.toString(),
         description: product.description,
-        category: product.category,
+        categories: cats.length > 0 ? cats : ['Gym Wear'],
         stockStatus: product.stockStatus,
         images: Array.isArray(product.images) ? product.images : [],
         sizes: product.sizes || ['S', 'M', 'L', 'XL'],
-        colors: Array.isArray(product.colors) && product.colors.length > 0 ? product.colors : ['Black']
+        colors: Array.isArray(product.colors) && product.colors.length > 0 ? product.colors : ['Black'],
+        variantStock: hasVarStock ? { ...product.variantStock } : {}
       });
     } else {
       resetForm();
@@ -92,12 +111,47 @@ export default function AdminProducts() {
     setIsModalOpen(true);
   };
 
+  const toggleCategory = (cat: string) => {
+    setFormData(prev => {
+      const exists = prev.categories.includes(cat);
+      if (exists && prev.categories.length === 1) return prev; // Keep at least 1 category
+      return {
+        ...prev,
+        categories: exists ? prev.categories.filter(c => c !== cat) : [...prev.categories, cat]
+      };
+    });
+  };
+
+  const setVariantQuantity = (size: string, color: string | undefined, val: number) => {
+    const key = getVariantKey(size, color);
+    const safeVal = Math.max(0, Math.floor(isNaN(val) ? 0 : val));
+    setFormData(prev => ({
+      ...prev,
+      variantStock: {
+        ...prev.variantStock,
+        [key]: safeVal
+      }
+    }));
+  };
+
+  const applyBulkVariantStock = () => {
+    const val = Math.max(0, Math.floor(parseInt(bulkStockInput, 10) || 0));
+    const activeColors = formData.colors.length > 0 ? formData.colors : [undefined as any];
+    const next: Record<string, number> = {};
+    formData.sizes.forEach(sz => {
+      activeColors.forEach(col => {
+        next[getVariantKey(sz, col)] = val;
+      });
+    });
+    setFormData(prev => ({ ...prev, variantStock: next }));
+  };
+
   const toggleColor = (colorName: string) => {
     setFormData(prev => {
       const exists = prev.colors.some(c => c.toLowerCase() === colorName.toLowerCase());
       return {
         ...prev,
-        colors: exists 
+        colors: exists
           ? prev.colors.filter(c => c.toLowerCase() !== colorName.toLowerCase())
           : [...prev.colors, colorName]
       };
@@ -281,6 +335,11 @@ export default function AdminProducts() {
       return;
     }
 
+    if (formData.categories.length === 0) {
+      setSubmitError('Please select at least one category.');
+      return;
+    }
+
     const priceNum = parseFloat(formData.price);
     if (isNaN(priceNum) || priceNum <= 0) {
       setSubmitError('Please enter a valid price greater than 0.');
@@ -290,17 +349,40 @@ export default function AdminProducts() {
     const cleanColors = formData.colors
       .map(c => c.trim())
       .filter(c => c.length > 0);
+    const activeColors = cleanColors.length > 0 ? cleanColors : ['Black'];
+
+    const cleanCategories: string[] = Array.from(new Set<string>(formData.categories.map(c => c.trim()).filter(Boolean)));
+    const primaryCategory: string = cleanCategories[0] || 'Gym Wear';
+
+    let cleanVariantStock: Record<string, number> = {};
+    let effectiveStockStatus = formData.stockStatus;
+
+    if (trackVariantStock) {
+      let totalUnits = 0;
+      formData.sizes.forEach(size => {
+        activeColors.forEach(color => {
+          const key = getVariantKey(size, color);
+          const raw = formData.variantStock[key];
+          const qty = typeof raw === 'number' && !isNaN(raw) ? Math.max(0, Math.floor(raw)) : 0;
+          cleanVariantStock[key] = qty;
+          totalUnits += qty;
+        });
+      });
+      effectiveStockStatus = totalUnits > 0 ? 'In Stock' : 'Out of Stock';
+    }
 
     const productData = {
       name: formData.name.trim(),
       price: priceNum,
       description: formData.description.trim(),
-      category: formData.category,
-      stockStatus: formData.stockStatus,
+      category: primaryCategory,
+      categories: cleanCategories,
+      stockStatus: effectiveStockStatus,
       images: validImages,
       sizes: formData.sizes,
-      colors: cleanColors.length > 0 ? cleanColors : ['Black'],
-      sku: editingProduct ? editingProduct.sku : generateSKU(formData.name, formData.category),
+      colors: activeColors,
+      variantStock: cleanVariantStock,
+      sku: editingProduct ? editingProduct.sku : generateSKU(formData.name, primaryCategory),
       createdAt: editingProduct ? editingProduct.createdAt : serverTimestamp(),
       updatedAt: serverTimestamp()
     };
@@ -316,8 +398,7 @@ export default function AdminProducts() {
       resetForm();
     } catch (err) {
       console.error('Error saving product:', err);
-      setSubmitError('Failed to save product. Please check your admin permissions or internet connection.');
-      handleFirestoreError(err, editingProduct ? OperationType.UPDATE : OperationType.CREATE, 'products');
+      setSubmitError(getFriendlyFirebaseError(err, 'Failed to save product. Please check your admin permissions or internet connection.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -329,7 +410,7 @@ export default function AdminProducts() {
         await deleteDoc(doc(db, 'products', id));
       } catch (err) {
         console.error(err);
-        handleFirestoreError(err, OperationType.DELETE, `products/${id}`);
+        setLoadError(getFriendlyFirebaseError(err, 'Failed to delete product.'));
       }
     }
   };
@@ -338,83 +419,113 @@ export default function AdminProducts() {
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
       <AdminNav />
 
-      <div className="flex justify-between items-end mb-12">
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4 mb-12">
         <div>
           <h1 className="text-4xl font-black uppercase italic tracking-tighter">Inventory</h1>
-          <p className="text-gray-500 uppercase tracking-widest text-xs mt-2">Manage your product catalog</p>
+          <p className="text-gray-500 uppercase tracking-widest text-xs mt-2">Manage products, multi-categories &amp; variant stock</p>
         </div>
         <button 
           onClick={() => handleOpenModal()}
-          className="px-8 py-4 bg-black text-white font-black uppercase tracking-widest hover:bg-gray-800 transition-all flex items-center gap-2 shadow-[8px_8px_0px_0px_rgba(0,0,0,0.2)] active:shadow-none active:translate-x-1 active:translate-y-1"
+          className="px-8 py-4 bg-black text-white font-black uppercase tracking-widest hover:bg-gray-800 transition-all flex items-center justify-center gap-2 shadow-[8px_8px_0px_0px_rgba(0,0,0,0.2)] active:shadow-none active:translate-x-1 active:translate-y-1"
         >
           <Plus className="w-5 h-5" /> Add New Product
         </button>
       </div>
 
+      {loadError && (
+        <div className="mb-8 p-4 bg-red-50 border-2 border-red-600 text-red-700 text-xs font-bold flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button type="button" onClick={() => setLoadError('')} className="underline uppercase font-black">Dismiss</button>
+        </div>
+      )}
+
       {loading ? (
         <div className="p-12 text-center font-bold uppercase tracking-widest animate-pulse">Loading Inventory...</div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-          {products.map((product) => (
-            <div key={product.id} className="bg-white border-2 border-black p-6 shadow-[12px_12px_0px_0px_rgba(0,0,0,1)] flex flex-col">
-              <div className="aspect-[3/4] bg-gray-100 mb-6 relative overflow-hidden">
-                <img src={product.images[0]} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                <div className="absolute top-4 left-4 flex flex-col gap-2">
-                  <span className={`text-[10px] font-black uppercase tracking-widest px-3 py-1 ${product.stockStatus === 'In Stock' ? 'bg-green-600 text-white' : 'bg-red-600 text-white'}`}>
-                    {product.stockStatus}
-                  </span>
-                </div>
-              </div>
-              
-              <div className="flex-1">
-                <div className="flex justify-between items-start mb-2">
-                  <h3 className="text-xl font-black uppercase italic tracking-tighter">{product.name}</h3>
-                  <p className="font-black text-lg">{formatPrice(product.price)}</p>
-                </div>
-                <p className="text-xs text-gray-500 uppercase tracking-widest mb-4">{product.category}</p>
-                <p className="text-xs text-gray-400 line-clamp-2 mb-6">{product.description}</p>
-                
-                <div className="flex flex-wrap gap-1 mb-3">
-                  {product.sizes.map((s: string) => (
-                    <span key={s} className="text-[10px] font-bold border border-gray-200 px-2 py-0.5">{s}</span>
-                  ))}
-                </div>
+          {products.map((product) => {
+            const categories = getProductCategories(product);
+            const totalVariants = getTotalAvailableVariants(product);
 
-                {product.colors && product.colors.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 mb-6">
-                    {product.colors.map((c: string) => {
-                      const hex = getColorHex(c);
-                      const light = isLightColor(hex);
-                      return (
-                        <span key={c} className="inline-flex items-center gap-1 text-[10px] font-medium bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-xs">
-                          <span 
-                            className={`w-2 h-2 rounded-full inline-block ${light ? 'border border-gray-300' : ''}`}
-                            style={{ backgroundColor: hex }}
-                          />
-                          {c}
-                        </span>
-                      );
-                    })}
+            return (
+              <div key={product.id} className="bg-white border-2 border-black p-6 shadow-[12px_12px_0px_0px_rgba(0,0,0,1)] flex flex-col">
+                <div className="aspect-[3/4] bg-gray-100 mb-6 relative overflow-hidden">
+                  {product.images?.[0] ? (
+                    <img src={product.images[0]} alt={product.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-xs font-bold uppercase text-gray-400">No Image</div>
+                  )}
+                  <div className="absolute top-4 left-4 flex flex-col gap-2">
+                    <span className={`text-[10px] font-black uppercase tracking-widest px-3 py-1 ${product.stockStatus === 'In Stock' ? 'bg-green-600 text-white' : 'bg-red-600 text-white'}`}>
+                      {product.stockStatus}
+                    </span>
+                    {totalVariants !== null && (
+                      <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 bg-black text-white">
+                        {totalVariants} Units Tracked
+                      </span>
+                    )}
                   </div>
-                )}
-              </div>
+                </div>
+                
+                <div className="flex-1">
+                  <div className="flex justify-between items-start gap-2 mb-2">
+                    <h3 className="text-xl font-black uppercase italic tracking-tighter">{product.name}</h3>
+                    <p className="font-black text-lg shrink-0">{formatPrice(product.price)}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-1 mb-3">
+                    {categories.map((cat) => (
+                      <span key={cat} className="text-[9px] font-black uppercase tracking-widest bg-gray-100 border border-gray-300 px-2 py-0.5 text-gray-700">
+                        {cat}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-xs text-gray-400 line-clamp-2 mb-5">{product.description}</p>
+                  
+                  <div className="flex flex-wrap gap-1 mb-3">
+                    {(product.sizes || []).map((s: string) => (
+                      <span key={s} className="text-[10px] font-bold border border-gray-200 px-2 py-0.5">{s}</span>
+                    ))}
+                  </div>
 
-              <div className="flex gap-2 pt-6 border-t border-gray-100">
-                <button 
-                  onClick={() => handleOpenModal(product)}
-                  className="flex-1 py-3 border-2 border-black font-black uppercase tracking-widest text-xs hover:bg-black hover:text-white transition-all flex items-center justify-center gap-2"
-                >
-                  <Edit2 className="w-4 h-4" /> Edit
-                </button>
-                <button 
-                  onClick={() => handleDelete(product.id)}
-                  className="p-3 border-2 border-red-600 text-red-600 hover:bg-red-600 hover:text-white transition-all"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                  {product.colors && product.colors.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 mb-6">
+                      {product.colors.map((c: string) => {
+                        const hex = getColorHex(c);
+                        const light = isLightColor(hex);
+                        return (
+                          <span key={c} className="inline-flex items-center gap-1 text-[10px] font-medium bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-xs">
+                            <span 
+                              className={`w-2 h-2 rounded-full inline-block ${light ? 'border border-gray-300' : ''}`}
+                              style={{ backgroundColor: hex }}
+                            />
+                            {c}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2 pt-6 border-t border-gray-100">
+                  <button 
+                    onClick={() => handleOpenModal(product)}
+                    className="flex-1 py-3 border-2 border-black font-black uppercase tracking-widest text-xs hover:bg-black hover:text-white transition-all flex items-center justify-center gap-2"
+                  >
+                    <Edit2 className="w-4 h-4" /> Edit
+                  </button>
+                  <button 
+                    onClick={() => handleDelete(product.id)}
+                    className="p-3 border-2 border-red-600 text-red-600 hover:bg-red-600 hover:text-white transition-all"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -459,36 +570,46 @@ export default function AdminProducts() {
                         placeholder="e.g. Relentless Compression Shirt"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <label className="text-xs font-black uppercase tracking-widest">Price (₦)</label>
-                        <input 
-                          type="number" 
-                          required
-                          value={formData.price}
-                          onChange={(e) => setFormData(prev => ({ ...prev, price: e.target.value }))}
-                          className="w-full p-4 border-2 border-black font-bold focus:outline-none focus:bg-gray-50"
-                          placeholder="25000"
-                        />
+                    <div className="space-y-2">
+                      <label className="text-xs font-black uppercase tracking-widest">Price (₦)</label>
+                      <input 
+                        type="number" 
+                        required
+                        value={formData.price}
+                        onChange={(e) => setFormData(prev => ({ ...prev, price: e.target.value }))}
+                        className="w-full p-4 border-2 border-black font-bold focus:outline-none focus:bg-gray-50"
+                        placeholder="25000"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-black uppercase tracking-widest flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5" /> Categories ({formData.categories.length} selected)
+                        </label>
+                        <span className="text-[10px] text-gray-500 font-medium">Select all collections that apply</span>
                       </div>
-                      <div className="space-y-2">
-                        <label className="text-xs font-black uppercase tracking-widest">Category</label>
-                        <select 
-                          value={formData.category}
-                          onChange={(e) => setFormData(prev => ({ ...prev, category: e.target.value }))}
-                          className="w-full p-4 border-2 border-black font-bold focus:outline-none focus:bg-gray-50"
-                        >
-                          <option value="Gym Wear">Gym Wear</option>
-                          <option value="Compression">Compression</option>
-                          <option value="Accessories">Accessories</option>
-                          <option value="Footwear">Footwear</option>
-                          <option value="Men">Men</option>
-                          <option value="Women">Women</option>
-                          <option value="New Arrivals">New Arrivals</option>
-                          <option value="Sale">Sale</option>
-                        </select>
+                      <div className="flex flex-wrap gap-2">
+                        {PRODUCT_CATEGORIES.map((cat) => {
+                          const active = formData.categories.includes(cat);
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => toggleCategory(cat)}
+                              className={`px-3 py-2 text-[11px] font-black uppercase tracking-wider border-2 transition-all ${
+                                active
+                                  ? 'bg-black text-white border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]'
+                                  : 'bg-white text-gray-700 border-gray-200 hover:border-black'
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
+
                     <div className="space-y-2">
                       <label className="text-xs font-black uppercase tracking-widest">Description</label>
                       <textarea 
@@ -499,22 +620,91 @@ export default function AdminProducts() {
                         placeholder="Describe the product features, materials, etc."
                       />
                     </div>
-                    <div className="space-y-2">
-                      <label className="text-xs font-black uppercase tracking-widest">Stock Status</label>
-                      <div className="flex gap-4">
-                        {['In Stock', 'Out of Stock'].map(status => (
-                          <button
-                            key={status}
-                            type="button"
-                            onClick={() => setFormData(prev => ({ ...prev, stockStatus: status }))}
-                            className={`flex-1 py-3 text-xs font-black uppercase tracking-widest border-2 transition-all ${
-                              formData.stockStatus === status ? 'bg-black text-white border-black' : 'border-gray-200'
-                            }`}
-                          >
-                            {status}
-                          </button>
-                        ))}
+
+                    <div className="space-y-4 p-4 border-2 border-black bg-gray-50">
+                      <div className="flex items-center justify-between gap-4">
+                        <div>
+                          <label className="text-xs font-black uppercase tracking-widest block">
+                            Per-Variant Stock Control
+                          </label>
+                          <span className="text-[10px] text-gray-500 font-medium">
+                            Track exact inventory per Size &amp; Colour combination
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTrackVariantStock(v => !v)}
+                          className={`px-3 py-1.5 text-[10px] font-black uppercase tracking-widest border-2 transition-all ${
+                            trackVariantStock ? 'bg-black text-white border-black' : 'bg-white text-gray-700 border-gray-300'
+                          }`}
+                        >
+                          {trackVariantStock ? 'Enabled' : 'Disabled'}
+                        </button>
                       </div>
+
+                      {!trackVariantStock ? (
+                        <div className="space-y-2 pt-2 border-t border-gray-200">
+                          <label className="text-[10px] font-black uppercase tracking-widest text-gray-600">Overall Stock Status</label>
+                          <div className="flex gap-3">
+                            {['In Stock', 'Out of Stock'].map(status => (
+                              <button
+                                key={status}
+                                type="button"
+                                onClick={() => setFormData(prev => ({ ...prev, stockStatus: status }))}
+                                className={`flex-1 py-2.5 text-xs font-black uppercase tracking-widest border-2 transition-all ${
+                                  formData.stockStatus === status ? 'bg-black text-white border-black' : 'bg-white border-gray-200'
+                                }`}
+                              >
+                                {status}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-3 pt-2 border-t border-gray-200">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min="0"
+                              value={bulkStockInput}
+                              onChange={(e) => setBulkStockInput(e.target.value)}
+                              className="w-24 px-3 py-1.5 border-2 border-black text-xs font-bold bg-white"
+                              placeholder="10"
+                            />
+                            <button
+                              type="button"
+                              onClick={applyBulkVariantStock}
+                              className="px-3 py-1.5 bg-black text-white text-[10px] font-black uppercase tracking-widest hover:bg-gray-800"
+                            >
+                              Fill All Variants
+                            </button>
+                          </div>
+
+                          <div className="max-h-56 overflow-y-auto border border-gray-300 bg-white divide-y divide-gray-100">
+                            {formData.sizes.map(size => (
+                              (formData.colors.length > 0 ? formData.colors : ['Default']).map(col => {
+                                const actualColor = formData.colors.length > 0 ? col : undefined;
+                                const key = getVariantKey(size, actualColor);
+                                const val = formData.variantStock[key] ?? 0;
+                                return (
+                                  <div key={key} className="flex items-center justify-between px-3 py-2 text-xs">
+                                    <span className="font-bold uppercase tracking-wider">
+                                      {size} {actualColor ? `• ${actualColor}` : ''}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={val}
+                                      onChange={(e) => setVariantQuantity(size, actualColor, parseInt(e.target.value, 10))}
+                                      className="w-20 px-2 py-1 border border-gray-300 text-right font-bold focus:border-black focus:outline-none"
+                                    />
+                                  </div>
+                                );
+                              })
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -835,8 +1025,8 @@ export default function AdminProducts() {
                           </div>
                         )}
                         <div className="flex-1 min-w-0">
-                          <span className="text-[9px] font-black uppercase tracking-widest text-brand-accent block mb-1">
-                            {formData.category}
+                          <span className="text-[9px] font-black uppercase tracking-widest text-gray-600 block mb-1 truncate">
+                            {formData.categories.join(' • ')}
                           </span>
                           <h5 className="text-xs sm:text-sm font-black uppercase tracking-tight truncate">
                             {formData.name || 'Untitled Product'}
@@ -867,13 +1057,22 @@ export default function AdminProducts() {
                             </div>
                           )}
 
-                          <span className={`inline-block mt-1 text-[9px] font-black uppercase px-2 py-0.5 border ${
-                            formData.stockStatus === 'In Stock' 
-                              ? 'border-green-600 text-green-700 bg-green-50' 
-                              : 'border-red-600 text-red-700 bg-red-50'
-                          }`}>
-                            {formData.stockStatus}
-                          </span>
+                          {(() => {
+                            const activeCols = formData.colors.length > 0 ? formData.colors : [undefined as any];
+                            const trackedUnits = trackVariantStock
+                              ? formData.sizes.reduce((sum, sz) => sum + activeCols.reduce((s2, col) => s2 + (formData.variantStock[getVariantKey(sz, col)] || 0), 0), 0)
+                              : null;
+                            const isOut = trackVariantStock ? trackedUnits === 0 : formData.stockStatus !== 'In Stock';
+                            return (
+                              <span className={`inline-block mt-1 text-[9px] font-black uppercase px-2 py-0.5 border ${
+                                !isOut
+                                  ? 'border-green-600 text-green-700 bg-green-50' 
+                                  : 'border-red-600 text-red-700 bg-red-50'
+                              }`}>
+                                {trackVariantStock ? `${trackedUnits} Units • ${isOut ? 'Out of Stock' : 'In Stock'}` : formData.stockStatus}
+                              </span>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>

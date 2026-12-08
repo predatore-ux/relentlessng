@@ -1,10 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { ProductService, GalleryService, DEFAULT_RELENTLESS_LOOKBOOK } from '../services/storeService';
 import Hero from '../components/Hero';
 import ProductCard from '../components/ProductCard';
-import { motion } from 'motion/react';
-import { Shield, Zap, Award, Instagram, ExternalLink, Settings as SettingsIcon } from 'lucide-react';
+import { Shield, Zap, Award, Instagram, ExternalLink, Settings as SettingsIcon, AlertCircle, RefreshCw } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useAuth } from '../context/AuthContext';
 
@@ -12,29 +11,50 @@ export default function Home() {
   const [products, setProducts] = useState<any[]>([]);
   const [gallery, setGallery] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [retryToken, setRetryToken] = useState(0);
   const { settings } = useSettings();
   const { userRole } = useAuth();
 
-  useEffect(() => {
-    const unsubscribeProducts = ProductService.subscribeToProducts((data) => {
-      setProducts(data);
-      setLoading(false);
-    }, 8);
+  const handleRetry = useCallback(() => {
+    setLoading(true);
+    setLoadError('');
+    setRetryToken(t => t + 1);
+  }, []);
 
-    const unsubscribeGallery = GalleryService.subscribeToGallery((data) => {
-      setGallery(data);
-    }, 6);
+  useEffect(() => {
+    setLoading(true);
+    setLoadError('');
+
+    const unsubscribeProducts = ProductService.subscribeToProducts(
+      (data) => {
+        setProducts(data);
+        setLoading(false);
+        setLoadError('');
+      },
+      8,
+      (errMsg) => {
+        setLoadError(errMsg);
+        setLoading(false);
+      }
+    );
+
+    const unsubscribeGallery = GalleryService.subscribeToGallery(
+      (data) => {
+        setGallery(data);
+      },
+      6,
+      (errMsg) => {
+        console.warn('Gallery fallback active:', errMsg);
+      }
+    );
 
     return () => {
       unsubscribeProducts();
       unsubscribeGallery();
     };
-  }, []);
+  }, [retryToken]);
 
-  // Determine Instagram lookbook items to display
-  // 1. Primary: Uploaded gallery photos from Firestore
-  // 2. Secondary: Custom URLs specified in Admin Settings
-  // 3. Fallback: Official Relentless.ng athletic fitness apparel lookbook (no deserts/mountains/motels!)
   const instagramHandle = (settings?.instagram || 'relentless.ng').replace('@', '');
   const instagramUrl = `https://instagram.com/${instagramHandle}`;
 
@@ -56,10 +76,28 @@ export default function Home() {
       <section className="max-w-7xl mx-auto px-6 md:px-10 py-16">
         <div className="flex justify-between items-end mb-8">
           <h2 className="text-[20px] font-display uppercase">Featured Gear</h2>
-          <button className="text-[12px] font-bold uppercase underline decoration-2 underline-offset-4 hover:opacity-70 transition-opacity">
+          <Link
+            to="/collections/all"
+            className="text-[12px] font-bold uppercase underline decoration-2 underline-offset-4 hover:opacity-70 transition-opacity"
+          >
             View All
-          </button>
+          </Link>
         </div>
+
+        {loadError && (
+          <div className="mb-8 p-6 bg-red-50 border-2 border-red-300 text-red-700 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <span className="text-xs font-bold uppercase tracking-wider">{loadError}</span>
+            </div>
+            <button
+              onClick={handleRetry}
+              className="px-4 py-2 bg-black text-white text-xs font-black uppercase tracking-widest flex items-center gap-2 self-start sm:self-auto"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Retry
+            </button>
+          </div>
+        )}
 
         {loading ? (
           <div className="editorial-grid">
@@ -72,6 +110,13 @@ export default function Home() {
                 </div>
               </div>
             ))}
+          </div>
+        ) : products.length === 0 && !loadError ? (
+          <div className="bg-gray-50 border-2 border-dashed border-gray-200 p-12 text-center">
+            <p className="text-sm font-black uppercase tracking-widest text-gray-500 mb-4">No products available yet.</p>
+            <Link to="/collections/all" className="inline-block px-6 py-3 bg-black text-white text-xs font-black uppercase tracking-widest">
+              Browse Catalog
+            </Link>
           </div>
         ) : (
           <div className="editorial-grid">
@@ -128,9 +173,9 @@ export default function Home() {
             <p className="text-gray-500 mt-2 text-sm max-w-md mx-auto">
               Tag <span className="font-bold text-black">@{instagramHandle}</span> on Instagram to be featured in our official community lookbook.
             </p>
-            
+
             <div className="mt-6 flex flex-wrap items-center justify-center gap-4">
-              <a 
+              <a
                 href={instagramUrl}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -167,8 +212,8 @@ export default function Home() {
                   className="aspect-square bg-gray-950 overflow-hidden group relative block"
                   title={`View @${itemUser} on Instagram`}
                 >
-                  <img 
-                    src={item.imageUrl} 
+                  <img
+                    src={item.imageUrl}
                     alt={item.caption || `Relentless fitness by @${itemUser}`}
                     className="w-full h-full object-cover grayscale contrast-105 group-hover:grayscale-0 group-hover:scale-105 transition-all duration-500 cursor-pointer"
                     referrerPolicy="no-referrer"

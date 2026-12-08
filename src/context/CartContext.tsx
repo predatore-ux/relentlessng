@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { db } from '../lib/firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { useAuth } from './AuthContext';
 
 export interface CartItem {
@@ -18,6 +18,7 @@ interface CartContextType {
   addToCart: (item: CartItem) => void;
   removeFromCart: (id: string, size: string, color?: string) => void;
   updateQuantity: (id: string, size: string, quantity: number, color?: string) => void;
+  setCartItems: (items: CartItem[]) => void;
   clearCart: () => void;
   total: number;
   itemCount: number;
@@ -25,100 +26,223 @@ interface CartContextType {
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
+const GUEST_CART_KEY = 'relentless_cart_guest';
+const LEGACY_CART_KEY = 'relentless_cart';
+
+function getCartStorageKey(uid?: string | null): string {
+  return uid ? `relentless_cart_${uid}` : GUEST_CART_KEY;
+}
+
+export function sanitizeCartItem(item: CartItem): CartItem {
+  const qty = Math.max(1, Math.min(20, Math.floor(Number(item.quantity) || 1)));
+  const clean: CartItem = {
+    id: String(item.id || ''),
+    name: String(item.name || ''),
+    price: Number(item.price) || 0,
+    image: String(item.image || ''),
+    size: String(item.size || ''),
+    quantity: qty,
+  };
+  if (typeof item.color === 'string' && item.color.trim().length > 0) {
+    clean.color = item.color.trim();
+  }
+  return clean;
+}
+
+function readLocalCart(key: string): CartItem[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(sanitizeCartItem) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const { user } = useAuth();
-  const [isInitialized, setIsInitialized] = useState(false);
-  const itemsRef = useRef<CartItem[]>([]);
+  const userUid = user?.uid || null;
 
-  // Keep ref up to date
-  useEffect(() => {
-    itemsRef.current = items;
-  }, [items]);
+  // Tracks which account/guest owns the current `items` state before permitting sync
+  const loadedOwnerRef = useRef<string | null>(null);
+  const userDocExistsRef = useRef(false);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Load Cart once Auth is resolved
   useEffect(() => {
+    let cancelled = false;
+
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    loadedOwnerRef.current = null;
+    userDocExistsRef.current = false;
+
+    // Clean up legacy un-scoped cart key if present by migrating to guest key once
+    try {
+      const legacy = localStorage.getItem(LEGACY_CART_KEY);
+      if (legacy) {
+        if (!localStorage.getItem(GUEST_CART_KEY)) {
+          localStorage.setItem(GUEST_CART_KEY, legacy);
+        }
+        localStorage.removeItem(LEGACY_CART_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
     async function loadCart() {
-      if (user) {
+      if (user && userUid) {
+        const userStorageKey = getCartStorageKey(userUid);
         try {
-          const userDoc = await getDoc(doc(db, 'users', user.uid));
-          if (userDoc.exists() && userDoc.data().cart) {
-            setItems(userDoc.data().cart);
+          const userRef = doc(db, 'users', userUid);
+          const userDoc = await getDoc(userRef);
+          if (cancelled) return;
+
+          if (userDoc.exists()) {
+            userDocExistsRef.current = true;
+            const data = userDoc.data();
+            if (Array.isArray(data.cart)) {
+              const sanitized = data.cart.map(sanitizeCartItem);
+              if (!cancelled) {
+                setItems(sanitized);
+                loadedOwnerRef.current = userUid;
+              }
+              return;
+            }
+
+            // Adopt user's local cart first, else adopt guest cart on first login and clear guest cart
+            const localUserItems = readLocalCart(userStorageKey);
+            const guestItems = readLocalCart(GUEST_CART_KEY);
+            const adopted = (localUserItems.length > 0 ? localUserItems : guestItems).map(sanitizeCartItem);
+            if (guestItems.length > 0 && localUserItems.length === 0) {
+              localStorage.removeItem(GUEST_CART_KEY);
+            }
+            if (adopted.length > 0) {
+              await updateDoc(userRef, { cart: adopted });
+              if (cancelled) return;
+            }
+            setItems(adopted);
+            loadedOwnerRef.current = userUid;
           } else {
-            const saved = localStorage.getItem('relentless_cart');
-            if (saved) {
-              const parsed = JSON.parse(saved);
-              setItems(parsed);
-              await setDoc(doc(db, 'users', user.uid), {
-                uid: user.uid,
-                email: user.email,
-                role: user.email === 'predatoreepaphras@gmail.com' ? 'admin' : 'user',
-                cart: parsed
-              }, { merge: true });
+            const localUserItems = readLocalCart(userStorageKey);
+            const guestItems = readLocalCart(GUEST_CART_KEY);
+            const adopted = (localUserItems.length > 0 ? localUserItems : guestItems).map(sanitizeCartItem);
+            if (guestItems.length > 0) {
+              localStorage.removeItem(GUEST_CART_KEY);
+            }
+            await setDoc(
+              userRef,
+              {
+                uid: userUid,
+                email: user.email || '',
+                role: 'user',
+                cart: adopted,
+                createdAt: new Date().toISOString(),
+              },
+              { merge: true }
+            );
+            if (cancelled) return;
+            userDocExistsRef.current = true;
+            setItems(adopted);
+            loadedOwnerRef.current = userUid;
+          }
+        } catch (error) {
+          if (cancelled) return;
+          console.error('Error loading cart for user:', error);
+          const fallbackItems = readLocalCart(userStorageKey);
+          setItems(fallbackItems);
+          loadedOwnerRef.current = userUid;
+        }
+      } else {
+        const guestItems = readLocalCart(GUEST_CART_KEY);
+        if (!cancelled) {
+          setItems(guestItems);
+          loadedOwnerRef.current = 'guest';
+        }
+      }
+    }
+
+    loadCart();
+
+    return () => {
+      cancelled = true;
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      loadedOwnerRef.current = null;
+    };
+  }, [userUid, user]);
+
+  useEffect(() => {
+    const targetOwner = userUid || 'guest';
+    if (loadedOwnerRef.current !== targetOwner) return;
+
+    const sanitized = items.map(sanitizeCartItem);
+    try {
+      localStorage.setItem(getCartStorageKey(userUid), JSON.stringify(sanitized));
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (user && userUid) {
+      let cancelled = false;
+      syncTimerRef.current = setTimeout(async () => {
+        if (cancelled || loadedOwnerRef.current !== userUid) return;
+        try {
+          const userRef = doc(db, 'users', userUid);
+          if (userDocExistsRef.current) {
+            await updateDoc(userRef, { cart: sanitized });
+          } else {
+            await setDoc(
+              userRef,
+              {
+                uid: userUid,
+                email: user.email || '',
+                role: 'user',
+                cart: sanitized,
+                createdAt: new Date().toISOString(),
+              },
+              { merge: true }
+            );
+            if (!cancelled) {
+              userDocExistsRef.current = true;
             }
           }
         } catch (error) {
-          console.error('Error loading cart for user:', error);
-        }
-      } else {
-        const saved = localStorage.getItem('relentless_cart');
-        if (saved) {
-          try {
-            setItems(JSON.parse(saved));
-          } catch {
-            setItems([]);
-          }
-        } else {
-          setItems([]);
-        }
-      }
-      setIsInitialized(true);
-    }
-    loadCart();
-  }, [user]);
-
-  // Sync Cart to LocalStorage and Firestore
-  useEffect(() => {
-    if (!isInitialized) return;
-
-    localStorage.setItem('relentless_cart', JSON.stringify(items));
-
-    if (user) {
-      const syncCart = async () => {
-        try {
-          await setDoc(doc(db, 'users', user.uid), {
-            uid: user.uid,
-            email: user.email,
-            role: user.email === 'predatoreepaphras@gmail.com' ? 'admin' : 'user',
-            cart: items
-          }, { merge: true });
-        } catch (error) {
           console.error('Error syncing cart to Firestore:', error);
         }
-      };
-      
-      const timer = setTimeout(() => {
-        syncCart();
       }, 500);
-      return () => clearTimeout(timer);
+
+      return () => {
+        cancelled = true;
+        if (syncTimerRef.current) {
+          clearTimeout(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+      };
     }
-  }, [items, user, isInitialized]);
+  }, [items, userUid, user]);
 
   const isSameItem = (a: { id: string; size: string; color?: string }, b: { id: string; size: string; color?: string }) => {
     return a.id === b.id && a.size === b.size && (a.color || '') === (b.color || '');
   };
 
   const addToCart = (newItem: CartItem) => {
+    const cleanNew = sanitizeCartItem(newItem);
     setItems(prev => {
-      const existing = prev.find(i => isSameItem(i, newItem));
+      const existing = prev.find(i => isSameItem(i, cleanNew));
       if (existing) {
-        return prev.map(i => 
-          isSameItem(i, newItem)
-            ? { ...i, quantity: i.quantity + newItem.quantity } 
+        return prev.map(i =>
+          isSameItem(i, cleanNew)
+            ? sanitizeCartItem({ ...i, quantity: i.quantity + cleanNew.quantity })
             : i
         );
       }
-      return [...prev, newItem];
+      return [...prev, cleanNew];
     });
   };
 
@@ -131,9 +255,14 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       removeFromCart(id, size, color);
       return;
     }
-    setItems(prev => prev.map(i => 
-      isSameItem(i, { id, size, color }) ? { ...i, quantity } : i
+    const clamped = Math.max(1, Math.min(20, Math.floor(quantity)));
+    setItems(prev => prev.map(i =>
+      isSameItem(i, { id, size, color }) ? sanitizeCartItem({ ...i, quantity: clamped }) : i
     ));
+  };
+
+  const setCartItems = (nextItems: CartItem[]) => {
+    setItems(nextItems.map(sanitizeCartItem));
   };
 
   const clearCart = () => setItems([]);
@@ -142,7 +271,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
 
   return (
-    <CartContext.Provider value={{ items, addToCart, removeFromCart, updateQuantity, clearCart, total, itemCount }}>
+    <CartContext.Provider value={{ items, addToCart, removeFromCart, updateQuantity, setCartItems, clearCart, total, itemCount }}>
       {children}
     </CartContext.Provider>
   );

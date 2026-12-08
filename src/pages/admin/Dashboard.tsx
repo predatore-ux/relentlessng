@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom';
-import { Package, Settings, ShoppingBag, Users, TrendingUp, Plus, Instagram, ShoppingCart, Clock, CheckCircle2, XCircle, ArrowRight, Loader2 } from 'lucide-react';
+import { Package, ShoppingBag, Users, Plus, Instagram, ShoppingCart, Clock, CheckCircle2, XCircle, ArrowRight, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import { useState, useEffect } from 'react';
-import { AdminStatsService, ProductService, OrderService, Order, OrderStatus } from '../../services/storeService';
+import { AdminStatsService, ProductService, OrderService, Order, OrderStatus, getProductCategories } from '../../services/storeService';
 import { formatPrice, formatDate } from '../../lib/utils';
+import { getFriendlyFirebaseError } from '../../lib/firebase';
 import AdminNav from '../../components/AdminNav';
 
 export default function AdminDashboard() {
@@ -16,41 +17,62 @@ export default function AdminDashboard() {
   const [recentProducts, setRecentProducts] = useState<any[]>([]);
   const [recentOrders, setRecentOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
 
   useEffect(() => {
+    setLoading(true);
+    setLoadError('');
+
     async function fetchStats() {
       try {
         const metrics = await AdminStatsService.getMetrics();
         setStats(metrics);
       } catch (err) {
         console.error('Error fetching dashboard statistics:', err);
+        setLoadError(getFriendlyFirebaseError(err, 'Could not load some dashboard statistics.'));
       }
     }
     
     fetchStats();
 
-    const unsubscribeRecent = ProductService.subscribeToProducts((data) => {
-      setRecentProducts(data);
-      setLoading(false);
-    }, 5);
+    const unsubscribeRecent = ProductService.subscribeToProducts(
+      (data) => {
+        setRecentProducts(data);
+        setLoading(false);
+      },
+      5,
+      (msg) => {
+        setLoadError(msg);
+        setLoading(false);
+      }
+    );
 
-    const unsubscribeOrders = OrderService.subscribeToAllOrders((data) => {
-      setRecentOrders(data.slice(0, 6));
-    });
+    const unsubscribeOrders = OrderService.subscribeToAllOrders(
+      (data) => {
+        setRecentOrders(data.slice(0, 6));
+      },
+      (msg) => {
+        setLoadError(prev => prev || msg);
+      }
+    );
 
     return () => {
       unsubscribeRecent();
       unsubscribeOrders();
     };
-  }, []);
+  }, [retryKey]);
 
   const handleQuickStatusChange = async (orderId: string, newStatus: OrderStatus) => {
     try {
+      setActionError('');
       setUpdatingOrderId(orderId);
       await OrderService.updateOrderStatus(orderId, newStatus);
     } catch (err) {
       console.error('Failed to update order status:', err);
+      setActionError(getFriendlyFirebaseError(err, 'Failed to update order status.'));
     } finally {
       setUpdatingOrderId(null);
     }
@@ -61,6 +83,24 @@ export default function AdminDashboard() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
       <AdminNav pendingOrdersCount={pendingCount} />
+
+      {(loadError || actionError) && (
+        <div className="mb-8 p-4 bg-red-50 border-2 border-red-600 text-red-800 text-xs font-bold flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{loadError || actionError}</span>
+          </div>
+          {loadError && (
+            <button
+              type="button"
+              onClick={() => setRetryKey(k => k + 1)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-black text-white font-black uppercase tracking-widest text-[10px]"
+            >
+              <RefreshCw className="w-3 h-3" /> Retry
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex justify-between items-end mb-10">
         <div>
@@ -251,28 +291,46 @@ export default function AdminDashboard() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {recentProducts.map((p) => (
-                <tr key={p.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-gray-100 overflow-hidden border border-gray-200">
-                        <img src={p.images[0]} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                      </div>
-                      <span className="text-sm font-bold uppercase tracking-tight">{p.name}</span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 text-xs uppercase tracking-widest text-gray-500">{p.category}</td>
-                  <td className="px-6 py-4 font-black">{formatPrice(p.price)}</td>
-                  <td className="px-6 py-4">
-                    <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-1 ${p.stockStatus === 'In Stock' ? 'text-green-600 bg-green-50' : 'text-red-600 bg-red-50'}`}>
-                      {p.stockStatus}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4">
-                    <Link to="/admin/products" className="text-xs font-bold uppercase tracking-widest underline">Edit</Link>
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="px-6 py-8 text-center text-xs font-bold uppercase tracking-widest text-gray-500">
+                    Loading products...
                   </td>
                 </tr>
-              ))}
+              ) : recentProducts.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-6 py-8 text-center text-xs font-bold uppercase tracking-widest text-gray-500">
+                    No products added yet.
+                  </td>
+                </tr>
+              ) : (
+                recentProducts.map((p) => (
+                  <tr key={p.id} className="hover:bg-gray-50 transition-colors">
+                    <td className="px-6 py-4">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 bg-gray-100 overflow-hidden border border-gray-200 shrink-0">
+                          {p.images?.[0] && (
+                            <img src={p.images[0]} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                          )}
+                        </div>
+                        <span className="text-sm font-bold uppercase tracking-tight">{p.name}</span>
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 text-xs uppercase tracking-widest text-gray-500">
+                      {getProductCategories(p).join(' • ') || p.category}
+                    </td>
+                    <td className="px-6 py-4 font-black">{formatPrice(p.price)}</td>
+                    <td className="px-6 py-4">
+                      <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-1 ${p.stockStatus === 'In Stock' ? 'text-green-600 bg-green-50' : 'text-red-600 bg-red-50'}`}>
+                        {p.stockStatus}
+                      </span>
+                    </td>
+                    <td className="px-6 py-4">
+                      <Link to="/admin/products" className="text-xs font-bold uppercase tracking-widest underline">Edit</Link>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { formatPrice, formatDate } from '../../lib/utils';
+import { getFriendlyFirebaseError } from '../../lib/firebase';
 import { 
   ShoppingCart, 
   Clock, 
@@ -9,35 +10,85 @@ import {
   Download, 
   Trash2, 
   AlertCircle, 
-  ChevronDown, 
   Loader2,
   RefreshCw,
-  ExternalLink,
-  DollarSign
+  Truck,
+  MapPin,
+  CreditCard,
+  Save,
+  User as UserIcon
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { generateInvoicePDF } from '../../lib/invoice';
 import { useSettings } from '../../context/SettingsContext';
-import { OrderService, Order, OrderStatus } from '../../services/storeService';
+import {
+  OrderService,
+  Order,
+  OrderStatus,
+  PaymentStatus,
+  FulfillmentStatus
+} from '../../services/storeService';
 import AdminNav from '../../components/AdminNav';
+
+interface TrackingDraft {
+  paymentStatus: PaymentStatus;
+  fulfillmentStatus: FulfillmentStatus;
+  courierName: string;
+  trackingNumber: string;
+  estimatedDelivery: string;
+}
 
 export default function AdminOrders() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'cancelled'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [savingLogisticsId, setSavingLogisticsId] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, TrackingDraft>>({});
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const { settings } = useSettings();
 
   useEffect(() => {
-    const unsubscribe = OrderService.subscribeToAllOrders((data) => {
-      setOrders(data);
-      setLoading(false);
-    });
+    setLoading(true);
+    setLoadError('');
+    const unsubscribe = OrderService.subscribeToAllOrders(
+      (data) => {
+        setOrders(data);
+        setLoading(false);
+        setLoadError('');
+      },
+      (msg) => {
+        setLoadError(msg);
+        setLoading(false);
+      }
+    );
 
     return () => unsubscribe();
-  }, []);
+  }, [retryKey]);
+
+  const getDraft = (order: Order): TrackingDraft => {
+    if (drafts[order.id]) return drafts[order.id];
+    return {
+      paymentStatus: (order.paymentStatus as PaymentStatus) || 'unpaid',
+      fulfillmentStatus: (order.fulfillmentStatus as FulfillmentStatus) || (order.status === 'completed' ? 'delivered' : order.status === 'cancelled' || order.status === 'canceled' ? 'cancelled' : 'processing'),
+      courierName: order.courierName || '',
+      trackingNumber: order.trackingNumber || '',
+      estimatedDelivery: order.estimatedDelivery || ''
+    };
+  };
+
+  const updateDraft = (order: Order, patch: Partial<TrackingDraft>) => {
+    setDrafts(prev => ({
+      ...prev,
+      [order.id]: {
+        ...getDraft(order),
+        ...patch
+      }
+    }));
+  };
 
   const handleStatusChange = async (orderId: string, newStatus: OrderStatus) => {
     setUpdatingOrderId(orderId);
@@ -51,7 +102,6 @@ export default function AdminOrders() {
         text: `Order #${orderId.slice(0, 8).toUpperCase()} marked as ${readable}.`
       });
 
-      // Clear toast after 4 seconds
       setTimeout(() => {
         setFeedbackMessage(prev => (prev?.text.includes(orderId.slice(0, 8).toUpperCase()) ? null : prev));
       }, 4000);
@@ -59,10 +109,45 @@ export default function AdminOrders() {
       console.error('Failed to update order status:', err);
       setFeedbackMessage({
         type: 'error',
-        text: 'Failed to update order status. Please check your permissions or network.'
+        text: getFriendlyFirebaseError(err, 'Failed to update order status.')
       });
     } finally {
       setUpdatingOrderId(null);
+    }
+  };
+
+  const handleSaveLogistics = async (order: Order) => {
+    const draft = getDraft(order);
+    setSavingLogisticsId(order.id);
+    setFeedbackMessage(null);
+
+    try {
+      const updates: Partial<Order> = {
+        paymentStatus: draft.paymentStatus,
+        fulfillmentStatus: draft.fulfillmentStatus,
+        courierName: draft.courierName.trim(),
+        trackingNumber: draft.trackingNumber.trim(),
+        estimatedDelivery: draft.estimatedDelivery.trim(),
+      };
+      if (draft.fulfillmentStatus === 'delivered' && order.status !== 'completed') {
+        updates.status = 'completed';
+      } else if (draft.fulfillmentStatus === 'cancelled' && order.status !== 'cancelled') {
+        updates.status = 'cancelled';
+      }
+
+      await OrderService.updateOrderAdmin(order.id, updates);
+      setFeedbackMessage({
+        type: 'success',
+        text: `Tracking & payment updated for #${order.id.slice(0, 8).toUpperCase()}.`
+      });
+    } catch (err) {
+      console.error('Failed to update logistics:', err);
+      setFeedbackMessage({
+        type: 'error',
+        text: getFriendlyFirebaseError(err, 'Failed to save payment & shipping details.')
+      });
+    } finally {
+      setSavingLogisticsId(null);
     }
   };
 
@@ -81,7 +166,7 @@ export default function AdminOrders() {
       console.error('Failed to delete order:', err);
       setFeedbackMessage({
         type: 'error',
-        text: 'Failed to delete order.'
+        text: getFriendlyFirebaseError(err, 'Failed to delete order.')
       });
     }
   };
@@ -104,9 +189,12 @@ export default function AdminOrders() {
       const q = searchQuery.toLowerCase().trim();
       const matchId = order.id?.toLowerCase().includes(q);
       const matchUser = order.userId?.toLowerCase().includes(q);
-      const matchCustomer = order.customerName?.toLowerCase().includes(q);
+      const matchCustomer = order.customerName?.toLowerCase().includes(q) || order.shippingAddress?.fullName?.toLowerCase().includes(q);
+      const matchEmail = order.customerEmail?.toLowerCase().includes(q) || order.shippingAddress?.email?.toLowerCase().includes(q);
+      const matchPhone = order.customerPhone?.toLowerCase().includes(q) || order.shippingAddress?.phone?.toLowerCase().includes(q);
+      const matchTracking = order.trackingNumber?.toLowerCase().includes(q);
       const matchItem = order.items?.some(i => i.name?.toLowerCase().includes(q));
-      return matchId || matchUser || matchCustomer || matchItem;
+      return matchId || matchUser || matchCustomer || matchEmail || matchPhone || matchTracking || matchItem;
     }
 
     return true;
@@ -149,10 +237,27 @@ export default function AdminOrders() {
         <div>
           <h1 className="text-4xl font-black uppercase italic tracking-tighter">Order Management</h1>
           <p className="text-gray-500 uppercase tracking-widest text-xs mt-2">
-            Review customer purchases and update order fulfillment status
+            Verify payments, assign shipment tracking, and update fulfillment status
           </p>
         </div>
       </div>
+
+      {/* Load Error Banner */}
+      {loadError && (
+        <div className="mb-6 p-4 bg-red-50 border-2 border-red-600 text-red-800 flex flex-wrap items-center justify-between gap-4 text-xs font-bold">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRetryKey(k => k + 1)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-black text-white font-black uppercase tracking-widest text-[10px]"
+          >
+            <RefreshCw className="w-3 h-3" /> Retry
+          </button>
+        </div>
+      )}
 
       {/* Notification Toast */}
       <AnimatePresence>
@@ -206,7 +311,7 @@ export default function AdminOrders() {
         <div className="bg-white border-2 border-black p-6 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
           <p className="text-gray-500 text-[10px] uppercase font-black tracking-widest mb-1">Completed</p>
           <h3 className="text-2xl sm:text-3xl font-black text-green-600">{completedOrders.length}</h3>
-          <p className="text-[10px] text-gray-400 mt-1 uppercase tracking-wider">Delivered & verified</p>
+          <p className="text-[10px] text-gray-400 mt-1 uppercase tracking-wider">Delivered &amp; verified</p>
         </div>
 
         <div className="bg-white border-2 border-black p-6 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
@@ -249,8 +354,8 @@ export default function AdminOrders() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by Order ID or item name..."
-              className="w-full pl-9 pr-4 py-2 border-2 border-gray-300 text-xs font-medium focus:border-black focus:outline-none"
+              placeholder="Search Order ID, customer, tracking, or item..."
+              className="w-full pl-9 pr-14 py-2 border-2 border-gray-300 text-xs font-medium focus:border-black focus:outline-none"
             />
             {searchQuery && (
               <button
@@ -280,10 +385,15 @@ export default function AdminOrders() {
           </p>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-8">
           {filteredOrders.map((order) => {
             const isUpdating = updatingOrderId === order.id;
+            const isSavingLogistics = savingLogisticsId === order.id;
             const normalizedStatus: OrderStatus = order.status === 'canceled' ? 'cancelled' : order.status;
+            const draft = getDraft(order);
+            const customerName = order.shippingAddress?.fullName || order.customerName;
+            const customerPhone = order.shippingAddress?.phone || order.customerPhone;
+            const customerEmail = order.shippingAddress?.email || order.customerEmail;
 
             return (
               <div
@@ -295,7 +405,12 @@ export default function AdminOrders() {
                   <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                     <div>
                       <p className="text-[10px] text-gray-400 uppercase tracking-widest font-black">Order ID</p>
-                      <p className="text-xs font-mono font-bold uppercase tracking-wider">{order.id}</p>
+                      <div className="flex items-center gap-2">
+                        <p className="text-xs font-mono font-bold uppercase tracking-wider">{order.id}</p>
+                        {(order.isGuest || order.userId === 'guest') && (
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 bg-gray-200 text-gray-800">Guest</span>
+                        )}
+                      </div>
                     </div>
 
                     <div>
@@ -309,7 +424,7 @@ export default function AdminOrders() {
                     </div>
 
                     <div>
-                      <p className="text-[10px] text-gray-400 uppercase tracking-widest font-black mb-0.5">Current Status</p>
+                      <p className="text-[10px] text-gray-400 uppercase tracking-widest font-black mb-0.5">Order Status</p>
                       {getStatusBadge(normalizedStatus)}
                     </div>
                   </div>
@@ -318,7 +433,7 @@ export default function AdminOrders() {
                   <div className="flex flex-wrap items-center gap-3 pt-2 lg:pt-0 border-t lg:border-t-0 border-gray-200">
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">
-                        Change Status:
+                        Status:
                       </span>
                       
                       <div className="inline-flex rounded-sm shadow-xs border-2 border-black overflow-hidden bg-white">
@@ -331,7 +446,6 @@ export default function AdminOrders() {
                               ? 'bg-amber-400 text-black'
                               : 'bg-white text-gray-700 hover:bg-amber-50'
                           } disabled:opacity-50`}
-                          title="Mark order as pending"
                         >
                           <Clock className="w-3 h-3" />
                           <span>Pending</span>
@@ -346,7 +460,6 @@ export default function AdminOrders() {
                               ? 'bg-green-600 text-white'
                               : 'bg-white text-gray-700 hover:bg-green-50'
                           } disabled:opacity-50`}
-                          title="Mark order as completed"
                         >
                           <CheckCircle2 className="w-3 h-3" />
                           <span>Completed</span>
@@ -361,16 +474,13 @@ export default function AdminOrders() {
                               ? 'bg-red-600 text-white'
                               : 'bg-white text-gray-700 hover:bg-red-50'
                           } disabled:opacity-50`}
-                          title="Mark order as canceled"
                         >
                           <XCircle className="w-3 h-3" />
                           <span>Canceled</span>
                         </button>
                       </div>
 
-                      {isUpdating && (
-                        <Loader2 className="w-4 h-4 animate-spin text-black" />
-                      )}
+                      {isUpdating && <Loader2 className="w-4 h-4 animate-spin text-black" />}
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -392,6 +502,52 @@ export default function AdminOrders() {
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                {/* Customer, Shipping & Payment Info */}
+                <div className="px-5 sm:px-6 py-4 bg-white border-b border-gray-100 grid md:grid-cols-3 gap-4 text-xs">
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-gray-400 flex items-center gap-1">
+                      <UserIcon className="w-3 h-3" /> Customer
+                    </p>
+                    <p className="font-bold text-black">{customerName || 'Store Customer'}</p>
+                    {customerPhone && <p className="text-gray-600 font-medium">{customerPhone}</p>}
+                    {customerEmail && <p className="text-gray-500 text-[11px]">{customerEmail}</p>}
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-gray-400 flex items-center gap-1">
+                      <MapPin className="w-3 h-3" /> Delivery Address
+                    </p>
+                    {order.shippingAddress ? (
+                      <>
+                        <p className="font-medium text-gray-800">{order.shippingAddress.address}</p>
+                        <p className="text-gray-600">{order.shippingAddress.city}, {order.shippingAddress.state}</p>
+                      </>
+                    ) : (
+                      <p className="text-gray-400 italic">No address recorded</p>
+                    )}
+                    {order.shippingMethod && (
+                      <p className="text-[10px] font-bold uppercase text-gray-500">Method: {order.shippingMethod}</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-gray-400 flex items-center gap-1">
+                      <CreditCard className="w-3 h-3" /> Payment &amp; Totals
+                    </p>
+                    <p className="font-bold text-black uppercase">
+                      {(order.paymentMethod || 'whatsapp').replace(/_/g, ' ')}
+                    </p>
+                    {order.paymentReference && (
+                      <p className="text-[11px] font-mono bg-gray-100 px-2 py-0.5 inline-block border border-gray-300">
+                        Ref: {order.paymentReference}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-gray-500">
+                      Subtotal: {formatPrice(order.subtotal ?? order.total)} • Shipping: {formatPrice(order.shippingFee ?? 0)}
+                    </p>
                   </div>
                 </div>
 
@@ -448,8 +604,90 @@ export default function AdminOrders() {
                     ))}
                   </div>
 
+                  {/* Admin Payment Verification & Shipment Tracking Controls */}
+                  <div className="mt-6 pt-5 border-t-2 border-dashed border-gray-200 bg-gray-50 p-4 space-y-4">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-black flex items-center gap-1.5">
+                      <Truck className="w-3.5 h-3.5" /> Payment Verification &amp; Shipment Tracking
+                    </p>
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[9px] font-black uppercase tracking-widest text-gray-500 block">Payment Status</label>
+                        <select
+                          value={draft.paymentStatus}
+                          onChange={(e) => updateDraft(order, { paymentStatus: e.target.value as PaymentStatus })}
+                          className="w-full px-2.5 py-2 border-2 border-black bg-white text-xs font-bold focus:outline-none"
+                        >
+                          <option value="unpaid">Unpaid</option>
+                          <option value="awaiting_verification">Awaiting Verification</option>
+                          <option value="verified">Verified</option>
+                          <option value="failed">Failed</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[9px] font-black uppercase tracking-widest text-gray-500 block">Fulfillment Stage</label>
+                        <select
+                          value={draft.fulfillmentStatus}
+                          onChange={(e) => updateDraft(order, { fulfillmentStatus: e.target.value as FulfillmentStatus })}
+                          className="w-full px-2.5 py-2 border-2 border-black bg-white text-xs font-bold focus:outline-none"
+                        >
+                          <option value="processing">Processing</option>
+                          <option value="packed">Packed</option>
+                          <option value="shipped">Shipped</option>
+                          <option value="delivered">Delivered</option>
+                          <option value="cancelled">Cancelled</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[9px] font-black uppercase tracking-widest text-gray-500 block">Courier / Rider</label>
+                        <input
+                          type="text"
+                          value={draft.courierName}
+                          onChange={(e) => updateDraft(order, { courierName: e.target.value })}
+                          placeholder="e.g. GIG Logistics"
+                          className="w-full px-2.5 py-2 border border-gray-300 bg-white text-xs font-medium focus:border-black focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[9px] font-black uppercase tracking-widest text-gray-500 block">Tracking Number</label>
+                        <input
+                          type="text"
+                          value={draft.trackingNumber}
+                          onChange={(e) => updateDraft(order, { trackingNumber: e.target.value })}
+                          placeholder="e.g. GIG-992841"
+                          className="w-full px-2.5 py-2 border border-gray-300 bg-white text-xs font-mono focus:border-black focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[9px] font-black uppercase tracking-widest text-gray-500 block">Est. Delivery</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={draft.estimatedDelivery}
+                            onChange={(e) => updateDraft(order, { estimatedDelivery: e.target.value })}
+                            placeholder="1–3 days"
+                            className="w-full px-2.5 py-2 border border-gray-300 bg-white text-xs font-medium focus:border-black focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={isSavingLogistics}
+                            onClick={() => handleSaveLogistics(order)}
+                            className="px-3 py-2 bg-black text-white text-[10px] font-black uppercase tracking-widest hover:bg-gray-800 disabled:opacity-50 shrink-0 flex items-center gap-1"
+                            title="Save Payment & Tracking"
+                          >
+                            {isSavingLogistics ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
                   {order.userId && (
-                    <div className="mt-4 pt-4 border-t border-gray-100 flex flex-wrap justify-between items-center text-[10px] text-gray-400 font-mono">
+                    <div className="mt-4 pt-3 border-t border-gray-100 flex flex-wrap justify-between items-center text-[10px] text-gray-400 font-mono">
                       <span>Customer UID: {order.userId}</span>
                       {order.updatedAt && (
                         <span>Last Updated: {formatDate(order.updatedAt)}</span>

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
-import { Save, MessageSquare, Phone, Instagram, Twitter, Facebook, Mail, MapPin, FileText, HelpCircle, Ruler, Truck, RefreshCw, Shield, Lock, ExternalLink, Eye, EyeOff, Sparkles, Image as ImageIcon } from 'lucide-react';
+import { db, getFriendlyFirebaseError } from '../../lib/firebase';
+import { Save, MessageSquare, Phone, Instagram, Twitter, Facebook, Mail, MapPin, FileText, HelpCircle, Ruler, Truck, RefreshCw, Shield, Lock, ExternalLink, Eye, EyeOff, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import AdminNav from '../../components/AdminNav';
 
 const STANDARD_PRIVACY_POLICY = `PRIVACY POLICY
@@ -74,12 +74,16 @@ export default function AdminSettings() {
     accountName: '',
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
   const [activeTab, setActiveTab] = useState('general');
 
-  useEffect(() => {
-    async function fetchSettings() {
+  const fetchSettings = async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
       const docRef = doc(db, 'settings', 'global');
       const docSnap = await getDoc(docRef);
       if (docSnap.exists()) {
@@ -92,7 +96,6 @@ export default function AdminSettings() {
           termsOfService: data.termsOfService || STANDARD_TERMS_OF_SERVICE
         }));
       } else {
-        // If no settings doc exists, pre-fill with standards
         setSettings(prev => ({
           ...prev,
           showInstagramSection: true,
@@ -100,8 +103,15 @@ export default function AdminSettings() {
           termsOfService: STANDARD_TERMS_OF_SERVICE
         }));
       }
+    } catch (err) {
+      console.error('Failed to load settings:', err);
+      setLoadError(getFriendlyFirebaseError(err, 'Failed to load store settings.'));
+    } finally {
       setLoading(false);
     }
+  };
+
+  useEffect(() => {
     fetchSettings();
   }, []);
 
@@ -109,6 +119,7 @@ export default function AdminSettings() {
     e.preventDefault();
     setSaving(true);
     setSuccess(false);
+    setSaveError('');
     try {
       await setDoc(doc(db, 'settings', 'global'), {
         ...settings,
@@ -118,6 +129,7 @@ export default function AdminSettings() {
       setTimeout(() => setSuccess(false), 3000);
     } catch (err) {
       console.error(err);
+      setSaveError(getFriendlyFirebaseError(err, 'Failed to save store settings.'));
     } finally {
       setSaving(false);
     }
@@ -127,7 +139,26 @@ export default function AdminSettings() {
     setSettings(prev => ({ ...prev, [key]: value }));
   };
 
-  if (loading) return <div className="p-12 text-center">Loading settings...</div>;
+  if (loading) return <div className="p-12 text-center font-bold uppercase tracking-widest animate-pulse">Loading settings...</div>;
+
+  if (loadError) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-16">
+        <AdminNav />
+        <div className="p-8 bg-red-50 border-2 border-red-600 text-center space-y-4">
+          <AlertCircle className="w-8 h-8 text-red-600 mx-auto" />
+          <p className="text-sm font-bold text-red-800">{loadError}</p>
+          <button
+            type="button"
+            onClick={fetchSettings}
+            className="inline-flex items-center gap-2 px-6 py-3 bg-black text-white text-xs font-black uppercase tracking-widest"
+          >
+            <RefreshCw className="w-4 h-4" /> Retry Loading Settings
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const tabs = [
     { id: 'general', label: 'General & Contact', icon: Phone },
@@ -453,7 +484,13 @@ export default function AdminSettings() {
             </div>
           )}
 
-          <div className="mt-12 pt-8 border-t-2 border-black">
+          <div className="mt-12 pt-8 border-t-2 border-black space-y-4">
+            {saveError && (
+              <div className="p-4 bg-red-50 border-2 border-red-600 text-red-700 text-xs font-bold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{saveError}</span>
+              </div>
+            )}
             <button
               type="submit"
               disabled={saving}

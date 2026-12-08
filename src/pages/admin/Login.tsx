@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { auth, db } from '../../lib/firebase';
+import { auth, db, getFriendlyFirebaseError } from '../../lib/firebase';
 import { doc, getDoc } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
@@ -27,14 +27,27 @@ export default function AdminLogin() {
     try {
       const result = await signInWithEmailAndPassword(auth, email, password);
       const user = result.user;
-      
-      // Check if user exists and is admin in Firestore
+
+      const tokenResult = await user.getIdTokenResult();
+      const hasAdminClaim =
+        tokenResult.claims.admin === true ||
+        tokenResult.claims.role === 'admin';
+
+      if (hasAdminClaim) {
+        navigate('/admin');
+        return;
+      }
+
+      // Otherwise require a verified email and admin role in Firestore
       const userDoc = await getDoc(doc(db, 'users', user.uid));
-      
       if (userDoc.exists() && userDoc.data().role === 'admin') {
+        if (!user.emailVerified) {
+          await signOut(auth);
+          setError('Please verify your email address before accessing the Admin Portal.');
+          return;
+        }
         navigate('/admin');
       } else {
-        // Not an admin, sign them out from this session
         await signOut(auth);
         setError('Access Denied: You do not have administrator privileges.');
       }
@@ -43,7 +56,7 @@ export default function AdminLogin() {
       if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
         setError('Invalid email or password.');
       } else {
-        setError(err.message || 'Failed to login');
+        setError(getFriendlyFirebaseError(err, 'Failed to login.'));
       }
     } finally {
       setLoading(false);

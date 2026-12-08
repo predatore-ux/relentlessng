@@ -42,7 +42,7 @@ export default function App() {
       <Router>
         <div className="min-h-screen bg-white text-black font-sans selection:bg-black selection:text-white">
           <Navbar onCartClick={() => setIsCartOpen(true)} user={user} userRole={userRole} />
-          
+
           <main className="pt-16">
             <Routes>
               <Route path="/" element={<Home />} />
@@ -50,19 +50,21 @@ export default function App() {
               <Route path="/cart" element={<Cart />} />
               <Route path="/orders" element={<OrderHistory />} />
               <Route path="/collections/:categoryName" element={<CategoryPage />} />
-              <Route path="/shipping" element={<PolicyPage />} />
-              <Route path="/returns" element={<PolicyPage />} />
-              <Route path="/size-guide" element={<PolicyPage />} />
-              <Route path="/faq" element={<PolicyPage />} />
-              <Route path="/contact" element={<PolicyPage />} />
+              <Route path="/shipping" element={<PolicyPage type="shipping" />} />
+              <Route path="/returns" element={<PolicyPage type="returns" />} />
+              <Route path="/size-guide" element={<PolicyPage type="size-guide" />} />
+              <Route path="/faq" element={<PolicyPage type="faq" />} />
+              <Route path="/contact" element={<PolicyPage type="contact" />} />
+              <Route path="/privacy" element={<PolicyPage type="privacy" />} />
+              <Route path="/terms" element={<PolicyPage type="terms" />} />
               <Route path="/:type" element={<PolicyPage />} />
               <Route path="/login" element={<Login />} />
               <Route path="/account" element={<Account />} />
               <Route path="/admin/login" element={<AdminLogin />} />
-              
+
               {/* Admin Routes */}
-              <Route 
-                path="/admin/*" 
+              <Route
+                path="/admin/*"
                 element={
                   userRole === 'admin' ? (
                     <Routes>
@@ -76,7 +78,7 @@ export default function App() {
                   ) : (
                     <Navigate to="/admin/login" />
                   )
-                } 
+                }
               />
             </Routes>
           </main>
@@ -85,8 +87,8 @@ export default function App() {
           <CartDrawer isOpen={isCartOpen} onClose={() => setIsCartOpen(false)} />
 
           {userRole === 'admin' && (
-            <Link 
-              to="/admin" 
+            <Link
+              to="/admin"
               className="fixed bottom-5 right-5 bg-brand-ink text-white px-5 py-2.5 rounded-full text-[11px] font-bold flex items-center gap-2.5 shadow-xl z-[100] hover:scale-105 transition-transform"
             >
               <div className="w-2 h-2 rounded-full bg-[#00FF00]"></div>
