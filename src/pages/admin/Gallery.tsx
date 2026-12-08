@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { compressImageToBase64 } from '../../lib/utils';
 import { GalleryService } from '../../services/storeService';
 import AdminNav from '../../components/AdminNav';
+import { Link } from 'react-router-dom';
 
 export default function AdminGallery() {
   const [items, setItems] = useState<any[]>([]);
@@ -219,7 +220,7 @@ export default function AdminGallery() {
         <div className="flex items-start gap-3">
           <Instagram className="w-5 h-5 text-black shrink-0 mt-0.5" />
           <p className="text-xs font-bold text-gray-800 leading-relaxed">
-            <strong className="uppercase">Homepage Lookbook:</strong> Photos in this gallery automatically appear on the home page under the <strong className="text-black">"MAKE A STATEMENT"</strong> section. You can upload photos directly from Instagram, tag athlete usernames, or toggle the entire section on/off in <a href="/admin/settings" className="underline font-black">Store Settings</a>.
+            <strong className="uppercase">Homepage Lookbook:</strong> Photos in this gallery automatically appear on the home page under the <strong className="text-black">"MAKE A STATEMENT"</strong> section. You can upload photos directly from Instagram, tag athlete usernames, or toggle the entire section on/off in <Link to="/admin/settings" className="underline font-black">Store Settings</Link>.
           </p>
         </div>
         <a 
